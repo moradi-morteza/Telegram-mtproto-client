@@ -1,0 +1,20 @@
+{
+  "name": "telegram-mtproto-client-ui",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --config ui-src/vite.config.js",
+    "build": "vite build --config ui-src/vite.config.js",
+    "preview": "vite preview --config ui-src/vite.config.js"
+  },
+  "dependencies": {
+    "@fontsource-variable/jetbrains-mono": "^5.3.0",
+    "react": "^19.1.1",
+    "react-dom": "^19.1.1"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^5.0.4",
+    "vite": "^7.1.9"
+  }
+}

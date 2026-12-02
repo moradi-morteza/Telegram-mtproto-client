@@ -1,0 +1,217 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { api, readDefaultConnection, readDefaultMediaConnection, uploadApi } from './api.js';
+import { AuthorizeModal, ControlRail, EventConsole, MetricsBar, NewSessionModal, RequestConsole, ServerManager, SessionInfo, SessionManager, SessionPool, TopBar } from './panels.jsx';
+import { DownloadCenter } from './downloads.jsx';
+import { CustomRequests } from './custom.jsx';
+import { ChatExportCenter } from './exports.jsx';
+
+const initialTheme = () => {
+  const saved = localStorage.getItem('telegram-pool-theme');
+  const value = saved === 'light' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = value;
+  return value;
+};
+
+export default function App() {
+  const [theme, setTheme] = useState(initialTheme);
+  const [connectionDefaults] = useState(readDefaultConnection);
+  const [mediaDefaults] = useState(readDefaultMediaConnection);
+  const [status, setStatus] = useState({ status: 'disconnected' });
+  const [sessions, setSessions] = useState([]);
+  const [sessionWarnings, setSessionWarnings] = useState([]);
+  const [servers, setServers] = useState([]);
+  const [selectedName, setSelectedName] = useState('');
+  const [events, setEvents] = useState([]);
+  const [visibleEventCount, setVisibleEventCount] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [newOpen, setNewOpen] = useState(false);
+  const [managerOpen, setManagerOpen] = useState(false);
+  const [serversOpen, setServersOpen] = useState(false);
+  const [downloadsOpen, setDownloadsOpen] = useState(false);
+  const [customOpen, setCustomOpen] = useState(false);
+  const [exportsOpen, setExportsOpen] = useState(false);
+  const [downloadSession, setDownloadSession] = useState('');
+  const [downloadJobs, setDownloadJobs] = useState([]);
+  const [exportJobs, setExportJobs] = useState([]);
+  const [authorizeSession, setAuthorizeSession] = useState(null);
+  const [infoSession, setInfoSession] = useState(null);
+  const [toast, setToast] = useState(null);
+  const lastEventId = useRef(0);
+  const busyRef = useRef(false);
+
+  const notify = useCallback((message, tone = 'success') => {
+    setToast({ message, tone });
+    window.setTimeout(() => setToast(null), 3200);
+  }, []);
+
+  useEffect(() => { document.documentElement.dataset.theme = theme; localStorage.setItem('telegram-pool-theme', theme); }, [theme]);
+
+  const refreshStatus = useCallback(async (silent = false) => {
+    try { setStatus(await api('/api/status')); }
+    catch (error) { if (!silent) notify(error.message, 'error'); }
+  }, [notify]);
+
+  const refreshSessions = useCallback(async () => {
+    const data = await api('/api/sessions');
+    setSessions(data.sessions);
+    setSessionWarnings(data.warnings || []);
+    setSelectedName((current) => current && data.sessions.some((session) => session.name === current) ? current : data.current || data.sessions[0]?.name || '');
+  }, []);
+  const refreshServers = useCallback(async () => setServers(await api('/api/servers')), []);
+  const refreshDownloadJobs = useCallback(async () => setDownloadJobs(await api('/api/media/jobs')), []);
+  const refreshExportJobs = useCallback(async () => setExportJobs(await api('/api/chat-exports')), []);
+
+  const pollTraffic = useCallback(async () => {
+    try {
+      const incoming = await api(`/api/traffic?after=${lastEventId.current}`);
+      if (!incoming.length) return;
+      lastEventId.current = incoming.at(-1).id;
+      setEvents((current) => [...current, ...incoming].slice(-600));
+    } catch { /* background polling resumes on its next tick */ }
+  }, []);
+
+  useEffect(() => {
+    refreshStatus(); refreshSessions().catch((error) => notify(error.message, 'error')); refreshServers().catch((error) => notify(error.message, 'error')); refreshDownloadJobs().catch(() => {}); refreshExportJobs().catch(() => {}); pollTraffic();
+    const statusTimer = window.setInterval(() => refreshStatus(true), 2500);
+    const eventTimer = window.setInterval(pollTraffic, 800);
+    const sessionsTimer = window.setInterval(() => refreshSessions().catch(() => {}), 10000);
+    const downloadTimer = window.setInterval(() => refreshDownloadJobs().catch(() => {}), 1200);
+    const exportTimer = window.setInterval(() => refreshExportJobs().catch(() => {}), 1500);
+    return () => { clearInterval(statusTimer); clearInterval(eventTimer); clearInterval(sessionsTimer); clearInterval(downloadTimer); clearInterval(exportTimer); };
+  }, [notify, pollTraffic, refreshDownloadJobs, refreshExportJobs, refreshServers, refreshSessions, refreshStatus]);
+
+  const run = async (operation) => {
+    if (busyRef.current) return;
+    busyRef.current = true; setBusy(true);
+    try { return await operation(); }
+    catch (error) { notify(error.message, 'error'); throw error; }
+    finally { busyRef.current = false; setBusy(false); }
+  };
+
+  const connectSession = async (name = selectedName) => {
+    if (!name) return;
+    try {
+      await run(async () => {
+        if (status.status === 'connected') await api('/api/disconnect', {});
+        const next = await api('/api/sessions/load', { name });
+        setStatus(next); setSelectedName(name);
+        notify(`Client ${name} connected`);
+      });
+    } catch { /* run already reports */ }
+  };
+
+  const createSession = async (form) => {
+    try {
+      await run(async () => {
+        if (status.status === 'connected') await api('/api/disconnect', {});
+        const next = await api('/api/connect', { session_name: form.name, host: form.host, port: form.port, dc: form.dc, pfs: form.pfs, initialize: form.initialize, client_type: form.client_type, device_model: form.device_model, system_version: form.system_version, app_version: form.app_version, language_code: form.language_code });
+        setStatus(next); setSelectedName(next.saved_session || form.name); setNewOpen(false);
+        await refreshSessions(); notify(`Session ${next.saved_session || form.name || 'new'} created`);
+      });
+    } catch { /* reported */ }
+  };
+
+  const disconnect = async () => {
+    try { await run(async () => { setStatus(await api('/api/disconnect', {})); notify('Client stopped'); }); } catch { /* reported */ }
+  };
+  const save = async () => {
+    try { await run(async () => { await api('/api/sessions/save', {}); await refreshSessions(); notify('Session metadata saved'); }); } catch { /* reported */ }
+  };
+  const clearLog = async () => {
+    try { await api('/api/traffic/clear', {}); setEvents([]); lastEventId.current = 0; notify('Event log cleared'); } catch (error) { notify(error.message, 'error'); }
+  };
+  const finishAuthorization = async (result) => {
+    if (result.status) {
+      setStatus(result.status); setAuthorizeSession(null);
+      await refreshSessions(); notify('Session authorized');
+    }
+    return result;
+  };
+  const sendCode = async (name, phone) => run(async () => {
+    const result = await api('/api/auth/send-code', { session_name: name, phone });
+    if (result.phone) notify(`Code sent to ${result.phone}`);
+    return finishAuthorization(result);
+  });
+  const signIn = async (name, code) => {
+    try { return await run(async () => finishAuthorization(await api('/api/auth/sign-in', { session_name: name, code }))); }
+    catch { /* reported */ }
+  };
+  const signInPassword = async (name, password) => {
+    try { return await run(async () => finishAuthorization(await api('/api/auth/password', { session_name: name, password }))); }
+    catch { /* reported */ }
+  };
+  const deleteSession = async (name) => {
+    if (!window.confirm(`Delete session “${name}” and its local key state?`)) return;
+    try { await run(async () => { await api('/api/sessions/delete', { name }); if (selectedName === name) setSelectedName(''); await refreshSessions(); await refreshStatus(true); notify(`Session ${name} deleted`); }); } catch { /* reported */ }
+  };
+  const copyInfo = async (rows) => { await navigator.clipboard.writeText(rows.map(([key, value]) => `${key}: ${value}`).join('\n')); notify('Session info copied'); };
+  const saveServers = async (items) => {
+    try { await run(async () => { setServers(await api('/api/servers', { servers: items })); setServersOpen(false); notify('Server list saved to config/servers.json'); }); } catch { /* reported */ }
+  };
+  const executeRequest = useCallback(async (code) => {
+    if (busyRef.current) throw new Error('Client is busy');
+    busyRef.current = true; setBusy(true);
+    try { return await api('/api/execute', { code }); }
+    catch (error) { notify(error.message, 'error'); throw error; }
+    finally { busyRef.current = false; setBusy(false); }
+  }, [notify]);
+  const openDownloads = (sessionName = selectedName) => { setDownloadSession(sessionName || ''); setDownloadsOpen(true); };
+  const startDownload = async (input) => {
+    const job = await api('/api/media/download', input);
+    setDownloadJobs((current) => [job, ...current.filter((item) => item.id !== job.id)]);
+    notify(`Download started for ${job.session_name}`);
+    return job;
+  };
+  const startUpload = async (formData) => {
+    const job = await uploadApi('/api/media/upload', formData);
+    setDownloadJobs((current) => [job, ...current.filter((item) => item.id !== job.id)]);
+    notify(`Upload started for ${job.session_name}`);
+    return job;
+  };
+  const sendUpload = async (input) => {
+    if (busyRef.current) throw new Error('Client is busy');
+    busyRef.current = true; setBusy(true);
+    try {
+      const result = await api('/api/media/send', input);
+      setDownloadJobs((current) => [result.job, ...current.filter((item) => item.id !== result.job.id)]);
+      setStatus(result.status);
+      if (result.status?.saved_session) setSelectedName(result.status.saved_session);
+      await refreshSessions();
+      notify(`File sent to ${result.delivery.peer_type} ${result.delivery.peer_id}`);
+      return result;
+    } catch (error) { notify(error.message, 'error'); throw error; }
+    finally { busyRef.current = false; setBusy(false); }
+  };
+  const startChatExport = async (input) => {
+    const job = await api('/api/chat-exports', input);
+    setExportJobs((current) => [job, ...current.filter((item) => item.id !== job.id)]);
+    notify(`Chat export started for ${job.request.peer_type} ${job.request.peer_id}`);
+    return job;
+  };
+  const deleteChatExport = async (job) => {
+    if (!window.confirm(`Delete export ${job.request.peer_type} ${job.request.peer_id} and all downloaded media?`)) return;
+    const next = await api('/api/chat-exports/delete', { id: job.id });
+    setExportJobs(next);
+    notify('Chat export history deleted');
+  };
+  const selected = sessions.find((session) => session.name === selectedName);
+  const activeDownloads = downloadJobs.filter((job) => ['queued', 'running'].includes(job.state)).length;
+
+  return <div className="pool-app">
+    <TopBar onExport={() => setExportsOpen(true)} onCustom={() => setCustomOpen(true)} theme={theme} status={status} sessionCount={sessions.length} activeDownloads={activeDownloads} onTheme={() => setTheme((value) => value === 'dark' ? 'light' : 'dark')} onNewSession={() => setNewOpen(true)} onManage={() => setManagerOpen(true)} onServers={() => setServersOpen(true)} onDownloads={() => openDownloads()}/>
+    <div className="pool-layout" hidden={customOpen}>
+      <ControlRail connected={status.status === 'connected'} busy={busy} hasSelection={Boolean(selected)} onConnect={() => connectSession()} onDisconnect={disconnect} onSave={save} onClear={clearLog} onNewSession={() => setNewOpen(true)}/>
+      <SessionPool sessions={sessions} warnings={sessionWarnings} selectedName={selectedName} status={status} busy={busy} onSelect={setSelectedName} onConnect={connectSession} onAuthorize={setAuthorizeSession} onInfo={setInfoSession} onDownload={openDownloads} onDelete={deleteSession} onRefresh={() => refreshSessions().catch((error) => notify(error.message, 'error'))}/>
+      <main className="monitor"><EventConsole events={events} selectedSession={selectedName} onClear={clearLog} onVisibleCount={setVisibleEventCount}/><RequestConsole connected={status.status === 'connected'} busy={busy} onExecute={executeRequest}/><MetricsBar status={status} eventCount={visibleEventCount}/></main>
+    </div>
+    <NewSessionModal open={newOpen} defaults={connectionDefaults} servers={servers} busy={busy} onClose={() => setNewOpen(false)} onSubmit={createSession}/>
+    <AuthorizeModal session={authorizeSession} busy={busy} onClose={() => setAuthorizeSession(null)} onSendCode={sendCode} onSignIn={signIn} onPassword={signInPassword}/>
+    <SessionManager open={managerOpen} sessions={sessions} selectedName={selectedName} status={status} busy={busy} onClose={() => setManagerOpen(false)} onSelect={setSelectedName} onConnect={connectSession} onAuthorize={setAuthorizeSession} onDelete={deleteSession}/>
+    <ServerManager open={serversOpen} servers={servers} busy={busy} onClose={() => setServersOpen(false)} onSave={saveServers}/>
+    <DownloadCenter open={downloadsOpen} sessions={sessions} preferredSession={downloadSession} jobs={downloadJobs} onClose={() => setDownloadsOpen(false)} onStart={startDownload} onUpload={startUpload} onSend={sendUpload} onRefresh={refreshDownloadJobs}/>
+    <ChatExportCenter open={exportsOpen} sessions={sessions} preferredSession={selectedName} defaults={mediaDefaults} jobs={exportJobs} onClose={() => setExportsOpen(false)} onStart={startChatExport} onDelete={deleteChatExport} onRefresh={refreshExportJobs}/>
+    <CustomRequests key={status.saved_session ?? ''} open={customOpen} session={status.saved_session} connected={status.status === 'connected'} onClose={() => setCustomOpen(false)} notify={notify}/>
+    <SessionInfo session={infoSession} status={status} onClose={() => setInfoSession(null)} onCopy={copyInfo}/>
+    {toast && <div className={`toast toast--${toast.tone}`}><i/>{toast.message}</div>}
+  </div>;
+}
