@@ -12,8 +12,10 @@ headers, and zlib development headers. The build looks for Telegram Android at
 `../Telegram-android`. Set `TELEGRAM_ANDROID_SOURCE` to an absolute path for
 another checkout with the same tgnet API.
 
-Provide the API ID and hash for your Telegram application as environment
-variables, then run:
+Set `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` in `.env`, then run the panel.
+The repository tracks `.env` with blank values. For credentials you want to
+keep out of Git, copy `.env` to `.env.local` and fill in the values there.
+The launcher reads `.env.local` after `.env`.
 
 ```bash
 ./run-ui.sh

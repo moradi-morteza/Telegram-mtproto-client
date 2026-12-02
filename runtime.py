@@ -98,7 +98,7 @@ class Session:
 
 class Runtime:
     def __init__(self):
-        self.api_id = int(os.getenv("TELEGRAM_API_ID", "0"))
+        self.api_id = int(os.getenv("TELEGRAM_API_ID") or "0")
         self.api_hash = os.getenv("TELEGRAM_API_HASH", "")
         self.sessions_dir = DATA / "sessions"
         self.sessions_dir.mkdir(parents=True, exist_ok=True)

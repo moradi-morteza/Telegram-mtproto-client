@@ -3,6 +3,6 @@ build/
 node_modules/
 public/
 __pycache__/
-.env
+.env.local
 
 .idea/
