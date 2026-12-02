@@ -1,0 +1,16 @@
+**
+!Dockerfile
+!package.json
+!package-lock.json
+!ui-src/
+!ui-src/**
+!native/
+!native/**
+!config/
+!config/servers.json
+!jobs.py
+!proxy.py
+!runtime.py
+!server.py
+!srp.py
+!tl.py

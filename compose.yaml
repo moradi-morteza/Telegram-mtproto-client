@@ -1,0 +1,17 @@
+services:
+  telegram-client:
+    build:
+      context: .
+      additional_contexts:
+        telegram_android_tgnet: ${TELEGRAM_ANDROID_SOURCE:-../Telegram-android}/TMessagesProj/jni/tgnet
+    network_mode: host
+    user: "${TELEGRAM_UID:-1000}:${TELEGRAM_GID:-1000}"
+    env_file:
+      - .env
+      - path: .env.local
+        required: false
+    environment:
+      TELEGRAM_UI_PORT: "${TELEGRAM_UI_PORT:-8089}"
+    volumes:
+      - ./.state:/app/.state
+      - ./config:/app/config

@@ -21,6 +21,9 @@ jobs = Jobs(runtime)
 servers_file = ROOT / "config/servers.json"
 public = ROOT / "public"
 operation_lock = threading.RLock()
+read_only_requests = frozenset({
+    "/api/custom/account-updates", "/api/custom/channel-difference", "/api/custom/chats",
+})
 PORT = int(os.getenv("TELEGRAM_UI_PORT", "8089"))
 LOOPBACK_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}"}
 
@@ -153,8 +156,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             path = urlsplit(self.path).path
             data, upload = self.read_body(path)
-            with operation_lock:
+            if path in read_only_requests:
                 result = self.post_api(path, data, upload)
+            else:
+                with operation_lock:
+                    result = self.post_api(path, data, upload)
             self.answer({"ok": True, "data": result})
         except (BrokenPipeError, ConnectionResetError):
             return

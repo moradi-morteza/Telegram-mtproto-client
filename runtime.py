@@ -1,6 +1,7 @@
 """Local session management and Telegram RPC adapter."""
 import base64
 import collections
+from concurrent.futures import Future, TimeoutError as FutureTimeout
 import datetime
 import json
 import os
@@ -13,6 +14,7 @@ import threading
 import time
 from pathlib import Path
 
+from proxy import ProxyRelay
 from tl import Schema
 from srp import password_proof
 
@@ -55,23 +57,36 @@ class Session:
         self.metadata = metadata
         self.pending = None
         self.started = time.monotonic()
-        self.lock = threading.RLock()
+        self.lock = threading.Lock()
+        self.write_lock = threading.Lock()
+        self.requests = {}
+        self.next_request = 1
+        self.reader = None
         profile = metadata["connection"]
         user = metadata["authorization"].get("user_id", 0)
         host = profile["host"]
         if host:
             host = socket.getaddrinfo(host, profile["port"], socket.AF_INET, socket.SOCK_STREAM)[0][4][0]
-        self.process = subprocess.Popen(
-            [ROOT / "build/tgnet-bridge", directory, str(api_id), profile["device_model"],
-             profile["system_version"], profile["app_version"], profile["language_code"], str(user),
-             host, str(profile["port"]), str(profile["dc"])],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1,
-        )
+        self.relay = ProxyRelay.from_environment()
+        proxy_port = str(self.relay.server_address[1]) if self.relay else ""
+        try:
+            self.process = subprocess.Popen(
+                [ROOT / "build/tgnet-bridge", directory, str(api_id), profile["device_model"],
+                 profile["system_version"], profile["app_version"], profile["language_code"], str(user),
+                 host, str(profile["port"]), str(profile["dc"]), proxy_port],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1,
+            )
+        except OSError:
+            if self.relay:
+                self.relay.close()
+            raise
         try:
             self.read_line("ready")
         except RuntimeError:
             self.close()
             raise
+        self.reader = threading.Thread(target=self.read_replies, daemon=True)
+        self.reader.start()
 
     def read_line(self, *prefixes):
         while line := self.process.stdout.readline():
@@ -80,21 +95,69 @@ class Session:
                 return line
         raise RuntimeError("Telegram tgnet exited")
 
-    def exchange(self, line):
-        with self.lock:
+    def read_replies(self):
+        try:
+            for line in self.process.stdout:
+                prefix, _, result = line.rstrip("\n").partition(" ")
+                if prefix != "reply":
+                    continue
+                request_id, _, response = result.partition(" ")
+                if not request_id.isdecimal():
+                    continue
+                with self.lock:
+                    future = self.requests.pop(int(request_id), None)
+                    if future is not None:
+                        future.set_result(response)
+        finally:
+            with self.lock:
+                for future in self.requests.values():
+                    future.set_exception(RuntimeError("Telegram tgnet exited"))
+                self.requests.clear()
+
+    def write(self, line):
+        with self.write_lock:
             self.process.stdin.write(line + "\n")
             self.process.stdin.flush()
-            return self.read_line("ok", "error")
+
+    def exchange(self, line, timeout=15):
+        action, _, args = line.partition(" ")
+        future = Future()
+        with self.lock:
+            request_id = self.next_request
+            self.next_request += 1
+            self.requests[request_id] = future
+        try:
+            self.write(f"{action} {request_id} {args}")
+        except (OSError, ValueError):
+            with self.lock:
+                self.requests.pop(request_id, None)
+            raise RuntimeError("Telegram tgnet exited") from None
+        try:
+            return future.result(timeout)
+        except FutureTimeout:
+            with self.lock:
+                if self.requests.pop(request_id, None) is None:
+                    return future.result()
+            try:
+                self.write(f"cancel {request_id}")
+            except (OSError, ValueError):
+                pass
+            raise RpcError(504, "Telegram request timed out") from None
 
     def close(self):
-        with self.lock:
+        with self.write_lock:
             self.process.stdin.close()
-            try:
-                self.process.wait(timeout=2)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
-                self.process.wait()
+        try:
+            self.process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            self.process.kill()
+            self.process.wait()
+        finally:
+            if self.reader:
+                self.reader.join(timeout=2)
             self.process.stdout.close()
+            if self.relay:
+                self.relay.close()
 
 class Runtime:
     def __init__(self):
@@ -216,7 +279,11 @@ class Runtime:
         request, response_type = SCHEMA.request(method, params or {})
         started = time.monotonic()
         self.record(session, "sent", method, constructor=f"{int.from_bytes(request[:4], 'little'):08x}", bytes=len(request))
-        reply = session.exchange(f"rpc {int(dc)} {kind} {request.hex()}")
+        try:
+            reply = session.exchange(f"rpc {int(dc)} {kind} {request.hex()}")
+        except RpcError as error:
+            self.record(session, "received", method, error=str(error), data={"error_code": error.code})
+            raise
         if reply.startswith("error "):
             _, code, message = reply.split(" ", 2)
             decoded = bytes.fromhex(message).decode(errors="replace")
@@ -291,33 +358,34 @@ class Runtime:
         return {"status": self.status()}
 
     def account_updates(self, data):
-        self.require(data["session"])
+        session = self.require(data["session"])
         if data.get("action") == "state":
-            return self.rpc("updates.getState")
+            return self.rpc("updates.getState", session=session)
         if data.get("action") != "difference":
             raise ValueError("Invalid updates action")
         values = {key: integer(data[key], int(key == "date"), 2**31 - 1) for key in ("pts", "date", "qts")}
-        return self.rpc("updates.getDifference", {**values, "pts_total_limit": 1000})
+        return self.rpc("updates.getDifference", {**values, "pts_total_limit": 1000}, session=session)
 
     def channel_difference(self, data):
-        self.require(data["session"])
+        session = self.require(data["session"])
         return self.rpc("updates.getChannelDifference", {
             "force": data.get("force") is True,
             "channel": object_("inputChannel", channel_id=data["channel_id"], access_hash=data["access_hash"]),
             "filter": object_("channelMessagesFilterEmpty"), "pts": integer(data["pts"], 1, 2**31 - 1),
             "limit": integer(data["limit"], 1, 100),
-        })
+        }, session=session)
 
     def chats(self, kind):
         if kind not in ("groups", "channels"):
             raise ValueError("Invalid chat kind")
+        session = self.require()
         rows, raw_pages, seen_offsets = {}, [], set()
         started = time.monotonic()
         for folder in (0, 1):
             offset_date, offset_id, offset_peer = 0, 0, object_("inputPeerEmpty")
             while True:
                 result = self.rpc("messages.getDialogs", dict(folder_id=folder, exclude_pinned=bool(offset_id),
-                    offset_date=offset_date, offset_id=offset_id, offset_peer=offset_peer, limit=100, hash=0))
+                    offset_date=offset_date, offset_id=offset_id, offset_peer=offset_peer, limit=100, hash=0), session=session)
                 raw_pages.append({key: result[key] for key in ("response_base64", "response_bytes")})
                 page = result["response"]
                 chats = {chat["id"]: chat for chat in page.get("chats", [])}

@@ -25,6 +25,31 @@ Open `http://127.0.0.1:8089`. Set `TELEGRAM_UI_PORT` to use another local port.
 Session metadata, MTProto keys, and job artifacts are stored under `.state/`.
 PFS and `initConnection` follow tgnet's defaults.
 
+Set `TELEGRAM_HTTP_PROXY` in `.env` or `.env.local` to route all MTProto
+connections through an HTTP CONNECT proxy, for example
+`TELEGRAM_HTTP_PROXY=http://127.0.0.1:8080`. Leave it blank for direct TCP.
+Restart the panel after editing either file.
+
+## Docker
+
+On Linux, use Docker Compose with BuildKit. The build uses the same sibling
+Telegram Android checkout as the local build. To choose another checkout, set
+`TELEGRAM_ANDROID_SOURCE` to its absolute path.
+
+Put your API credentials and optional proxy URL in `.env.local`, then run:
+
+```bash
+mkdir -p .state
+TELEGRAM_UID="$(id -u)" TELEGRAM_GID="$(id -g)" docker compose up --build -d
+```
+
+Open `http://127.0.0.1:8089`. If another local process is on that port, set
+`TELEGRAM_UI_PORT` when you run Compose. The service uses host networking so
+the loopback panel stays local and can reach a proxy listening on the host.
+The state and server profile directories are mounted from the checkout.
+After editing the environment files, use `docker compose up -d` to apply
+the updated values.
+
 ## Request console
 
 ```json

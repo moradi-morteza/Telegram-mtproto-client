@@ -1,6 +1,7 @@
 #pragma once
 #include <memory>
 #include <cstring>
+#include <cstdint>
 #include <sys/time.h>
 #include <openssl/aes.h>
 #include <openssl/bn.h>
