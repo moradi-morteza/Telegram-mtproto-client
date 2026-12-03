@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 const icons = {
   activity: <><path d="M3 12h4l2-7 4 14 2-7h6"/></>, bolt: <path d="m13 2-9 12h7l-1 8 9-12h-7z"/>,
@@ -19,6 +19,48 @@ export function Modal({ open, title, children, actions, onClose, wide = false })
   const ref = useRef(null);
   useEffect(() => { const d = ref.current; if (open && !d?.open) d?.showModal(); if (!open && d?.open) d.close(); }, [open]);
   return <dialog ref={ref} className={`modal ${wide ? 'modal--wide' : ''}`} onCancel={(e) => { e.preventDefault(); onClose(); }} onClick={(e) => { if (e.target === ref.current) onClose(); }}><div className="modal__surface"><header><strong>{title}</strong><button className="icon-button" onClick={onClose} aria-label="Close"><Icon name="close"/></button></header><div className="modal__body">{children}</div>{actions && <footer>{actions}</footer>}</div></dialog>;
+}
+
+function JsonNode({ name, value, initiallyOpen = false }) {
+  const [expanded, setExpanded] = useState(initiallyOpen);
+  const label = name === undefined ? null : <><span className="json-key">{name}</span>{': '}</>;
+  if (value === null || typeof value !== 'object') {
+    return <div>{label}<span className={`json-value--${value === null ? 'null' : typeof value}`}>{JSON.stringify(value)}</span></div>;
+  }
+
+  const array = Array.isArray(value);
+  const count = array ? value.length : Object.keys(value).length;
+  const shape = array ? '[ ]' : '{ }';
+  return <details open={expanded} onToggle={(event) => setExpanded(event.currentTarget.open)}>
+    <summary>{label}{shape} <span className="json-count">{count} {array ? 'items' : 'keys'}</span></summary>
+    {expanded && count > 0 && <div className="json-children">
+      {Object.entries(value).map(([key, child]) => <JsonNode key={key} name={key} value={child}/>)}
+    </div>}
+  </details>;
+}
+
+export function JsonViewer({ response }) {
+  const json = useMemo(() => JSON.stringify(response, null, 2), [response]);
+  const [copyStatus, setCopyStatus] = useState('');
+  const [showRaw, setShowRaw] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(json);
+      setCopyStatus('Copied');
+    } catch {
+      setShowRaw(true);
+      setCopyStatus('Copy failed. Select and copy the raw JSON manually.');
+    }
+  };
+
+  return <div className="difference-json">
+    <div className="difference-json__actions">
+      <Button icon="copy" onClick={copy}>Copy JSON</Button>
+      <Button onClick={() => setShowRaw((value) => !value)}>{showRaw ? 'Tree view' : 'Raw JSON'}</Button>
+      <span role="status">{copyStatus}</span>
+    </div>
+    {showRaw ? <pre>{json}</pre> : <div className="json-tree"><JsonNode value={response} initiallyOpen/></div>}
+  </div>;
 }
 
 export function formatAge(epoch) { if (!epoch) return '—'; const s = Math.max(0, Math.floor(Date.now() / 1000) - Number(epoch)); if (s < 60) return `${s}s`; if (s < 3600) return `${Math.floor(s / 60)}m`; if (s < 86400) return `${Math.floor(s / 3600)}h`; return `${Math.floor(s / 86400)}d`; }

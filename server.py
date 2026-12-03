@@ -209,7 +209,16 @@ class Handler(BaseHTTPRequestHandler):
                 session.metadata["authorization"] = {"state": "anonymous"}
                 runtime.save(session)
                 return result
-            return runtime.rpc(method, code.get("params"), kind=0 if method.startswith("help.") else 1)
+            login_methods = {
+                "account.getPassword", "auth.checkPassword", "auth.requestPasswordRecovery",
+                "auth.checkRecoveryPassword", "auth.recoverPassword",
+            }
+            pre_login = method.startswith("help.") or method in login_methods
+            session = runtime.require()
+            result = runtime.rpc(method, code.get("params"), kind=0 if pre_login else 1, session=session)
+            if method in {"auth.checkPassword", "auth.recoverPassword"} and result["response_class"] == "auth.authorization":
+                runtime.authorized(session, result["response"])
+            return result
         if path == "/api/media/download":
             if int(data.get("connections", 1)) != 1:
                 raise ValueError("Telegram download jobs support one transfer per request")

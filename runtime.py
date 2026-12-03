@@ -376,7 +376,7 @@ class Runtime:
         }, session=session)
 
     def chats(self, kind):
-        if kind not in ("groups", "channels"):
+        if kind not in ("groups", "channels", "personal"):
             raise ValueError("Invalid chat kind")
         session = self.require()
         rows, raw_pages, seen_offsets = {}, [], set()
@@ -396,6 +396,23 @@ class Runtime:
                 dialogs = page.get("dialogs", [])
                 for dialog in dialogs:
                     identity = dialog.get("peer", {})
+                    if identity.get("_") == "peerUser":
+                        if kind != "personal":
+                            continue
+                        user_id = identity["user_id"]
+                        user = users.get(user_id, {})
+                        message = messages.get(("peerUser", user_id, dialog["top_message"]), {})
+                        name = " ".join(user.get(field, "") for field in ("first_name", "last_name")).strip()
+                        rows.setdefault(("user", user_id), {
+                            "id": user_id, "type": "user",
+                            "title": name or ("Deleted account" if user.get("deleted") else f"User {user_id}"),
+                            "username": user.get("username"), "access_hash": user.get("access_hash"),
+                            "verified": user.get("verified", False), "unread_count": dialog.get("unread_count", 0),
+                            "top_message_id": dialog["top_message"], "last_message_date": message.get("date", 0),
+                        })
+                        continue
+                    if kind == "personal":
+                        continue
                     chat_id = identity.get("channel_id") or identity.get("chat_id")
                     chat = chats.get(chat_id)
                     if not chat or chat["_"] not in ("channel", "chat") or chat.get("left"):
@@ -421,10 +438,15 @@ class Runtime:
                     identifier = identity[peer_type + "_id"]
                     entity = (users if peer_type == "user" else chats).get(identifier, {})
                     message = messages.get((identity["_"], identifier, dialog["top_message"]), {})
-                    if not message.get("date") or (peer_type != "chat" and entity.get("access_hash") is None):
+                    if not message.get("date"):
                         continue
+                    if peer_type == "user" and entity.get("self"):
+                        offset_peer = object_("inputPeerSelf")
+                    elif peer_type != "chat" and entity.get("access_hash") is None:
+                        continue
+                    else:
+                        offset_peer = peer(dict(peer_type=peer_type, peer_id=identifier, access_hash=entity.get("access_hash")))
                     offset_id, offset_date = dialog["top_message"], message["date"]
-                    offset_peer = peer(dict(peer_type=peer_type, peer_id=identifier, access_hash=entity.get("access_hash")))
                     break
                 else:
                     break
@@ -432,5 +454,8 @@ class Runtime:
                 if cursor in seen_offsets:
                     break
                 seen_offsets.add(cursor)
-        return {"items": list(rows.values()), "total": len(rows), "raw_pages": raw_pages,
+        items = list(rows.values())
+        if kind == "personal":
+            items.sort(key=lambda row: row["last_message_date"], reverse=True)
+        return {"kind": kind, "items": items, "total": len(items), "raw_pages": raw_pages,
                 "pages": len(raw_pages), "latency_ms": round((time.monotonic() - started) * 1000, 3)}

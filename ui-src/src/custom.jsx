@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react';
 import { api } from './api.js';
-import { Button, Icon } from './components.jsx';
+import { Button, Icon, JsonViewer } from './components.jsx';
 
 const REQUESTS = [
   { id: 'groups', title: 'All groups', desc: 'Basic groups and supergroups the account is a member of', kind: 'groups' },
+  { id: 'personal', title: 'Personal dialogs', desc: 'One-to-one conversations', kind: 'personal' },
   { id: 'channels', title: 'All channels', desc: 'Broadcast channels the account is a member of', kind: 'channels' },
 ];
 
@@ -35,6 +36,7 @@ function CopyValue({ value, label }) {
 }
 
 function ChatTable({ result, selected, onSelect }) {
+  const personal = result.kind === 'personal';
   const [query, setQuery] = useState('');
   const rows = useMemo(() => {
     const text = query.trim().toLowerCase();
@@ -43,17 +45,17 @@ function ChatTable({ result, selected, onSelect }) {
   return <div className="chat-result">
     <div className="chat-result__bar">
       <strong>{result.total.toLocaleString()}</strong><span>found · {result.pages} page{result.pages === 1 ? '' : 's'} · {result.latency_ms} ms</span>
-      <label className="chat-search"><Icon name="search" size={13}/><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search title, username, ID or hash"/></label>
+      <label className="chat-search"><Icon name="search" size={13}/><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={personal ? "Search name, username, ID or hash" : "Search title, username, ID or hash"}/></label>
     </div>
-    <div className="chat-table" role="table">
-      <div className="chat-table__head" role="row"><span>Title</span><span>Type</span><span>ID</span><span>Access hash</span><span>PTS</span><span>Members</span><span>Last message</span><span>Status</span><span>Difference</span></div>
+    <div className={personal ? "chat-table chat-table--personal" : "chat-table"} role="table">
+      <div className="chat-table__head" role="row"><span>{personal ? "Name" : "Title"}</span>{!personal && <span>Type</span>}<span>ID</span><span>Access hash</span>{!personal && <><span>PTS</span><span>Members</span></>}<span>Last message</span><span>Status</span>{!personal && <span>Difference</span>}</div>
       {rows.map((row) => <div className="chat-table__row" role="row" key={chatKey(row)}>
         <span className="chat-title"><b title={row.title}>{row.title || '(no title)'}</b>{row.username && <small>@{row.username}</small>}</span>
-        <span><Badge tone={row.type}>{TYPE_LABEL[row.type]}</Badge></span>
+        {!personal && <span><Badge tone={row.type}>{TYPE_LABEL[row.type]}</Badge></span>}
         <CopyValue value={row.channel_id ?? row.id} label="ID"/>
         <CopyValue value={row.access_hash} label="access hash"/>
-        <span aria-label={`PTS: ${row.pts ?? 'unavailable'}`}>{row.pts ?? '—'}</span>
-        <span>{row.members ? row.members.toLocaleString() : '—'}</span>
+        {!personal && <><span aria-label={`PTS: ${row.pts ?? 'unavailable'}`}>{row.pts ?? '—'}</span>
+        <span>{row.members ? row.members.toLocaleString() : '—'}</span></>}
         <span>{date(row.last_message_date)}</span>
         <span className="chat-flags">
           {row.creator && <Badge tone="good">owner</Badge>}
@@ -63,52 +65,10 @@ function ChatTable({ result, selected, onSelect }) {
           {row.kicked && <Badge tone="bad">kicked</Badge>}
           {row.deactivated && <Badge tone="bad">migrated{row.migrated_to ? ` → ${row.migrated_to}` : ''}</Badge>}
         </span>
-        <span>{row.channel_id && row.access_hash && row.access_hash !== '0' && <Button tone={selected === row ? 'primary' : undefined} onClick={() => onSelect(row)}>Open</Button>}</span>
+        {!personal && <span>{row.channel_id && row.access_hash && row.access_hash !== '0' && <Button tone={selected === row ? 'primary' : undefined} onClick={() => onSelect(row)}>Open</Button>}</span>}
       </div>)}
       {!rows.length && <div className="chat-empty">{result.total ? 'No match for this search.' : 'Nothing found for this account.'}</div>}
     </div>
-  </div>;
-}
-
-function JsonNode({ name, value, initiallyOpen = false }) {
-  const [expanded, setExpanded] = useState(initiallyOpen);
-  const label = name === undefined ? null : <><span className="json-key">{name}</span>{': '}</>;
-  if (value === null || typeof value !== 'object') {
-    return <div>{label}<span className={`json-value--${value === null ? 'null' : typeof value}`}>{JSON.stringify(value)}</span></div>;
-  }
-
-  const array = Array.isArray(value);
-  const count = array ? value.length : Object.keys(value).length;
-  const shape = array ? '[ ]' : '{ }';
-  return <details open={expanded} onToggle={(event) => setExpanded(event.currentTarget.open)}>
-    <summary>{label}{shape} <span className="json-count">{count} {array ? 'items' : 'keys'}</span></summary>
-    {expanded && count > 0 && <div className="json-children">
-      {Object.entries(value).map(([key, child]) => <JsonNode key={key} name={key} value={child}/>)}
-    </div>}
-  </details>;
-}
-
-function DifferenceJson({ response }) {
-  const json = useMemo(() => JSON.stringify(response, null, 2), [response]);
-  const [copyStatus, setCopyStatus] = useState('');
-  const [showRaw, setShowRaw] = useState(false);
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(json);
-      setCopyStatus('Copied');
-    } catch {
-      setShowRaw(true);
-      setCopyStatus('Copy failed. Select and copy the raw JSON manually.');
-    }
-  };
-
-  return <div className="difference-json">
-    <div className="difference-json__actions">
-      <Button icon="copy" onClick={copy}>Copy JSON</Button>
-      <Button onClick={() => setShowRaw((value) => !value)}>{showRaw ? 'Tree view' : 'Raw JSON'}</Button>
-      <span role="status">{copyStatus}</span>
-    </div>
-    {showRaw ? <pre>{json}</pre> : <div className="json-tree"><JsonNode value={response} initiallyOpen/></div>}
   </div>;
 }
 
@@ -150,7 +110,7 @@ function ChannelDifference({ channel, session, connected }) {
       <header><strong>{result.response_class?.split('\\').pop() ?? 'Response'}</strong><span>{result.latency_ms} ms</span>
         {Number.isInteger(nextPts) && nextPts > 0 && <Button onClick={() => setPts(String(nextPts))}>Use PTS {nextPts}</Button>}
       </header>
-      <DifferenceJson response={result.response}/>
+      <JsonViewer response={result.response}/>
       <details><summary>Raw TL response</summary><RawBase64 label="Raw response" base64={result.response_base64} bytes={result.response_bytes}/></details>
     </div>}
   </section>;
@@ -205,7 +165,7 @@ function AccountDifference({ session, connected }) {
       <header><strong>{result.response_class?.split('\\').pop() ?? 'Response'}</strong><span>{result.latency_ms} ms</span>
         {canUseState && <Button onClick={() => setCursor({ pts: String(state.pts), date: String(state.date), qts: String(state.qts) })}>Use returned state</Button>}
       </header>
-      <DifferenceJson response={result.response}/>
+      <JsonViewer response={result.response}/>
       <details><summary>Raw TL response</summary><RawBase64 label="Raw response" base64={result.response_base64} bytes={result.response_bytes}/></details>
     </div>}
   </section>;

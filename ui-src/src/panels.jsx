@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Icon, Modal, formatAge, shortId } from './components.jsx';
+import { Button, Icon, JsonViewer, Modal, formatAge, shortId } from './components.jsx';
 import { TL_SNIPPETS } from './snippets.js';
 
 const PROFILE_PRESETS = {
@@ -18,7 +18,7 @@ function sanitizeSessionAlias(value) {
 export function TopBar({ theme, status, sessionCount, activeDownloads, onTheme, onNewSession, onManage, onServers, onDownloads, onExport, onCustom }) {
   const connected = status.status === 'connected';
   return <header className="topbar">
-    <div className="brand">telegram-mtproto <span>/ client-pool</span></div>
+    <a className="brand" href="/">telegram-mtproto <span>/ client-pool</span></a>
     <div className="socket-state"><span>client:</span><b>{connected ? 'connected' : 'idle'}</b><i className={connected ? 'is-online' : ''}/></div>
     <div className="topbar-divider"/>
     <div className="pool-summary"><span>{sessionCount}</span><small>saved sessions</small></div>
@@ -81,6 +81,15 @@ export function SessionPool({ sessions, warnings = [], selectedName, status, bus
 }
 
 function eventLabel(event) { return (event.class || event.request_class)?.split('\\').pop() || event.kind || `constructor ${event.constructor ?? '—'}`; }
+function sentConstructor(event) {
+  const value = event.constructor;
+  if (event.direction !== 'sent' || (typeof value !== 'number' && typeof value !== 'string')) return null;
+  const number = typeof value === 'string' ? Number.parseInt(value, 16) : value;
+  if (!Number.isInteger(number)) return null;
+  const unsigned = number >>> 0;
+  return `0x${unsigned.toString(16).padStart(8, '0')} · ${unsigned}`;
+}
+
 const IGNORED_LOG_TYPES_KEY = 'telegram-pool-ignored-log-types-v1';
 function eventFilterKey(event) {
   const identity = event.class || event.request_class ? `class:${event.class || event.request_class}` : event.kind ? `kind:${event.kind}` : `constructor:${event.constructor ?? 'unknown'}`;
@@ -95,6 +104,7 @@ function loadIgnoredLogTypes() {
 export function EventConsole({ events, selectedSession, onClear, onVisibleCount }) {
   const [autoScroll, setAutoScroll] = useState(false);
   const [expanded, setExpanded] = useState(null);
+  const [jsonEvent, setJsonEvent] = useState(null);
   const [ignoredOpen, setIgnoredOpen] = useState(false);
   const [ignoredTypes, setIgnoredTypes] = useState(loadIgnoredLogTypes);
   const body = useRef(null);
@@ -113,8 +123,15 @@ export function EventConsole({ events, selectedSession, onClear, onVisibleCount 
   return <>
     <section className="event-console">
       <header className="log-toolbar"><strong>Log</strong><span className="log-client">{selectedSession ? `client #${shortId(selectedSession, 5, 3)}` : '— select client —'}</span><button className="log-filter-button" onClick={() => setIgnoredOpen(true)}>ignored ({ignoredTypes.length})</button><label><input type="checkbox" checked={autoScroll} onChange={(e) => setAutoScroll(e.target.checked)}/> auto-scroll</label><button className="log-clear-button" onClick={onClear}>clear</button></header>
-      <div className="log-body" ref={body}>{visibleEvents.length ? visibleEvents.map((event) => { const incoming = event.direction === 'received'; const open = expanded === event.id; const failed = event.status === 'error' || Boolean(event.error); return <div key={event.id} className={`log-row ${open ? 'is-expanded' : ''} ${failed ? 'is-error' : ''}`}><button className="log-row__main" onClick={() => setExpanded(open ? null : event.id)}><span className="log-arrow">›</span><time>{event.time}</time><i className={failed ? 'dir-error' : incoming ? 'dir-in' : 'dir-out'}>{failed ? 'ERR' : incoming ? 'IN' : 'OUT'}</i><span className="log-event-summary"><strong>{eventLabel(event)}</strong>{failed && <em title={event.error}>{event.error}</em>}</span><small>{event.bytes ? `${event.bytes}b` : ''}</small><span/></button><button className="log-row__ignore" title={`Hide future ${eventLabel(event)} entries`} onClick={() => ignore(event)}>ignore</button>{open && <pre>{JSON.stringify(event, null, 2)}</pre>}</div>; }) : <div className="log-empty"><span>_</span><strong>{events.length ? 'All protocol events are ignored' : 'No protocol events'}</strong><p>{events.length ? 'Open the ignored list to restore hidden request types.' : 'Connect a saved session to start the live transport log.'}</p></div>}</div>
+      <div className="log-body" ref={body}>{visibleEvents.length ? visibleEvents.map((event) => { const incoming = event.direction === 'received'; const constructor = sentConstructor(event); const open = expanded === event.id; const failed = event.status === 'error' || Boolean(event.error); return <div key={event.id} className={`log-row ${open ? 'is-expanded' : ''} ${failed ? 'is-error' : ''}`}><div className="log-row__header"><button className="log-row__main" aria-expanded={open} onClick={() => setExpanded(open ? null : event.id)}><span className="log-arrow">›</span><time>{event.time}</time><i className={failed ? 'dir-error' : incoming ? 'dir-in' : 'dir-out'}>{failed ? 'ERR' : incoming ? 'IN' : 'OUT'}</i><span className="log-event-summary"><strong>{eventLabel(event)}</strong>{constructor && <code className="log-constructor" title={constructor}>{constructor}</code>}{failed && <em title={event.error}>{event.error}</em>}</span><small>{event.bytes ? `${event.bytes}b` : ''}</small></button>
+        <div className="log-row__actions">
+          <button type="button" className="log-row__json" onClick={() => setJsonEvent(event)}>View JSON</button>
+          <button type="button" className="log-row__ignore" title={`Hide future ${eventLabel(event)} entries`} onClick={() => ignore(event)}>Ignore</button>
+        </div></div>{open && <pre>{JSON.stringify(event, null, 2)}</pre>}</div>; }) : <div className="log-empty"><span>_</span><strong>{events.length ? 'All protocol events are ignored' : 'No protocol events'}</strong><p>{events.length ? 'Open the ignored list to restore hidden request types.' : 'Connect a saved session to start the live transport log.'}</p></div>}</div>
     </section>
+    <Modal open={Boolean(jsonEvent)} wide title={jsonEvent ? `Event JSON · ${eventLabel(jsonEvent)}` : 'Event JSON'} onClose={() => setJsonEvent(null)}>
+      {jsonEvent && <JsonViewer key={jsonEvent.id} response={jsonEvent}/>}
+    </Modal>
     <Modal open={ignoredOpen} title="Ignored log types" onClose={() => setIgnoredOpen(false)} actions={<><Button tone="danger" disabled={!ignoredTypes.length} onClick={() => setIgnoredTypes([])}>Restore all</Button><Button onClick={() => setIgnoredOpen(false)}>Close</Button></>}><div className="ignored-log-list">{ignoredTypes.length ? ignoredTypes.map((item) => <div key={item.key}><span><strong>{item.label}</strong><code>{item.key}</code></span><button onClick={() => restore(item.key)}>restore</button></div>) : <div className="ignored-log-empty">No request or event types are ignored.</div>}</div></Modal>
   </>;
 }
