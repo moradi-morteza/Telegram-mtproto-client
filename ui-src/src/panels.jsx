@@ -15,68 +15,68 @@ function sanitizeSessionAlias(value) {
   return value.trim().replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^[-_]+|[-_]+$/g, '').slice(0, 64);
 }
 
-export function TopBar({ theme, status, sessionCount, activeDownloads, onTheme, onNewSession, onManage, onServers, onDownloads, onExport, onCustom }) {
+export function TopBar({ creatingSessions, theme, status, sessionCount, connectedCount, activeDownloads, onTheme, onNewSession, onManage, onServers, onDownloads, onExport, onCustom }) {
   const connected = status.status === 'connected';
   return <header className="topbar">
     <a className="brand" href="/">telegram-mtproto <span>/ client-pool</span></a>
     <div className="socket-state"><span>client:</span><b>{connected ? 'connected' : 'idle'}</b><i className={connected ? 'is-online' : ''}/></div>
     <div className="topbar-divider"/>
-    <div className="pool-summary"><span>{sessionCount}</span><small>saved sessions</small></div>
+    <div className="pool-summary" aria-live="polite"><span>{connectedCount} / {sessionCount}</span><small>connected</small></div>
     <div className="topbar-actions">
-      <Button icon="plus" tone="primary" onClick={onNewSession}>New session</Button>
-      <Button icon="download" onClick={onDownloads}>Transfers{activeDownloads ? ` (${activeDownloads})` : ''}</Button>
-      <Button icon="save" onClick={onExport}>Chat export</Button>
-      <Button icon="bolt" onClick={onCustom}>Custom requests</Button>
-      <Button icon="activity" onClick={onServers}>Servers</Button>
+      <Button icon="plus" tone="primary" disabled={creatingSessions} onClick={onNewSession}>New session</Button>
+      <Button icon="download" title="Transfers" onClick={onDownloads}>Transfers{activeDownloads ? ` (${activeDownloads})` : ''}</Button>
+      <Button icon="save" title="Chat export" onClick={onExport}>Chat export</Button>
+      <Button icon="bolt" title="Custom requests" onClick={onCustom}>Custom requests</Button>
+      <Button icon="activity" title="Servers" onClick={onServers}>Servers</Button>
       <Button icon="key" onClick={onManage}>Sessions</Button>
       <Button icon={theme === 'dark' ? 'sun' : 'moon'} onClick={onTheme}>{theme === 'dark' ? 'light' : 'dark'}</Button>
     </div>
   </header>;
 }
 
-export function ControlRail({ connected, busy, hasSelection, onConnect, onDisconnect, onSave, onClear, onNewSession }) {
+export function ControlRail({ selectionConnected, busy, connectingAll, stoppingAll, canConnect, canStop, onConnect, onDisconnect, onSave }) {
   return <aside className="control-rail">
-    <div className="rail-title"><span>Active</span><span>client</span></div>
+    <div className="rail-title">Client pool</div>
     <div className="rail-actions">
-      <Button tone="success" onClick={onConnect} disabled={busy || !hasSelection || connected}>Connect</Button>
-      <Button tone="danger" onClick={onDisconnect} disabled={busy || !connected}>Stop</Button>
+      <Button tone="success" onClick={onConnect} disabled={busy || !canConnect}>Connect all</Button>
+      <Button tone="danger" onClick={onDisconnect} disabled={stoppingAll || (!connectingAll && (busy || !canStop))}>{stoppingAll ? 'Stopping…' : 'Stop all'}</Button>
       <span className="rail-separator"/>
-      <Button icon="save" onClick={onSave} disabled={busy || !connected}>Save</Button>
-      <Button icon="activity" onClick={onClear}>Clear log</Button>
-      <span className="rail-separator"/>
-      <Button icon="plus" onClick={onNewSession}>New sess</Button>
+      <Button title="Save the selected session locally" onClick={onSave} disabled={busy || !selectionConnected}>Save</Button>
     </div>
   </aside>;
 }
 
-function SessionCard({ session, selected, active, connected, busy, onSelect, onConnect, onAuthorize, onInfo, onDownload, onDelete }) {
+function SessionCard({ session, selected, active, connected, connecting, connectionError, busy, onSelect, onConnect, onDisconnect, onAuthorize, onInfo, onDownload, onDelete }) {
   const loggedIn = session.authorization?.state === 'logged_in';
   const display = session.authorization?.display_name || session.authorization?.username || session.name;
+  const profileIcon = { android: '🤖', windows: '▣', ios: '●', macos: '◆', web: '◇', php: '⌘' }[session.connection.client_type] || '⚙';
   return <article className={`client-card ${selected ? 'is-selected' : ''} ${active ? 'is-active' : ''}`} onClick={() => onSelect(session.name)}>
-    <div className="client-card__top"><span className="client-number">#{shortId(session.name, 4, 3)}</span><span className={`state-badge ${active && connected ? 'is-online' : ''}`}>{active && connected ? 'connected' : 'idle'}</span></div>
+    <div className="client-card__top"><span className="client-number">#{shortId(session.name, 4, 3)}</span><span className={`state-badge ${connected ? 'is-online' : ''}`}>{connected ? 'connected' : connecting ? 'connecting' : 'idle'}</span></div>
     <strong className="client-name">{display}</strong>
-    <span className="client-endpoint">{session.connection.host}:{session.connection.port} · dc {session.connection.dc}</span>
-    <span className="client-profile">{session.connection.client_type || 'android'} · init {session.connection.initialize ? 'on' : 'off'} · pfs {session.connection.pfs ? 'on' : 'off'}</span>
+    <span className="client-endpoint">{session.connection.host || 'Telegram'}:{session.connection.port} · dc {session.connection.dc}</span>
+    <span className="client-profile">{profileIcon} {session.connection.device_model || session.connection.client_type || 'client'}</span>
     <div className="client-meta"><span className={loggedIn ? 'is-authorized' : ''}>{loggedIn ? `user ${session.authorization.user_id}` : 'anonymous'}</span><span>updated {formatAge(session.updated_at)} ago</span></div>
-    <div className="client-key">session <code>{shortId(session.name)}</code></div>
+    <div className="client-key">init {session.connection.initialize ? 'on' : 'off'} · pfs {session.connection.pfs ? 'on' : 'off'}</div>
+    {!connected && !connecting && connectionError && <p className="client-connection-error">{connectionError}</p>}
     <div className="client-card__actions">
-      <button className="mini-button mini-button--green" disabled={busy || (active && connected)} onClick={(e) => { e.stopPropagation(); onConnect(session.name); }}>connect</button>
+      <button className="mini-button mini-button--green" disabled={busy || connecting} onClick={(e) => { e.stopPropagation(); (connected ? onDisconnect : onConnect)(session.name); }}>{connected ? 'stop' : connecting ? 'connecting' : 'connect'}</button>
       {!loggedIn && <button className="mini-button mini-button--amber" onClick={(e) => { e.stopPropagation(); onAuthorize(session); }}>authorize</button>}
       <button className="mini-button" onClick={(e) => { e.stopPropagation(); onInfo(session); }}>info</button>
       <button className="mini-button" disabled={!loggedIn} onClick={(e) => { e.stopPropagation(); onDownload(session.name); }}>download</button>
-      <button className="mini-button mini-button--danger" disabled={busy} onClick={(e) => { e.stopPropagation(); onDelete(session.name); }}>delete</button>
+      <button className="mini-button mini-button--danger" disabled={busy || connecting} onClick={(e) => { e.stopPropagation(); onDelete(session.name); }}>delete</button>
     </div>
   </article>;
 }
 
-export function SessionPool({ sessions, warnings = [], selectedName, status, busy, onSelect, onConnect, onAuthorize, onInfo, onDownload, onDelete, onRefresh }) {
+export function SessionPool({ creationProgress, sessions, warnings = [], selectedName, statuses, connecting, connectionErrors, busy, onSelect, onConnect, onDisconnect, onAuthorize, onInfo, onDownload, onDelete, onRefresh }) {
   const [query, setQuery] = useState('');
   const filtered = sessions.filter((session) => `${session.name} ${session.connection.host} ${session.authorization?.display_name || ''} ${session.authorization?.username || ''}`.toLowerCase().includes(query.toLowerCase()));
   return <section className="session-pool">
     <header className="panel-bar"><strong>Clients ({sessions.length})</strong><button onClick={onRefresh}><Icon name="refresh" size={13}/> refresh</button></header>
+    {creationProgress && <div className="session-creation-progress" role="status">Creating sessions · {creationProgress.created} / {creationProgress.count}</div>}
     <label className="pool-search"><Icon name="search" size={13}/><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="filter clients"/></label>
     {warnings.length > 0 && <div className="session-warning"><strong>{warnings.length} session{warnings.length === 1 ? '' : 's'} could not be loaded</strong><span title={warnings.map((item) => `${item.name}: ${item.error}`).join('\n')}>Check ownership or invalid JSON</span></div>}
-    <div className="client-list">{filtered.length ? filtered.map((session) => <SessionCard key={session.name} session={session} selected={session.name === selectedName} active={session.name === status.saved_session} connected={status.status === 'connected'} busy={busy} onSelect={onSelect} onConnect={onConnect} onAuthorize={onAuthorize} onInfo={onInfo} onDownload={onDownload} onDelete={onDelete}/>) : <div className="empty-panel">No saved clients</div>}</div>
+    <div className="client-list" tabIndex={0} role="region" aria-label="Client list">{filtered.length ? filtered.map((session) => <SessionCard key={session.name} session={session} selected={session.name === selectedName} active={statuses[session.name]?.status === 'connected'} connected={statuses[session.name]?.status === 'connected'} connecting={connecting[session.name]} connectionError={connectionErrors[session.name] || statuses[session.name]?.last_connection_error} busy={busy} onSelect={onSelect} onConnect={onConnect} onDisconnect={onDisconnect} onAuthorize={onAuthorize} onInfo={onInfo} onDownload={onDownload} onDelete={onDelete}/>) : <div className="empty-panel">No saved clients</div>}</div>
   </section>;
 }
 
@@ -84,7 +84,7 @@ function eventLabel(event) { return (event.class || event.request_class)?.split(
 function sentConstructor(event) {
   const value = event.constructor;
   if (event.direction !== 'sent' || (typeof value !== 'number' && typeof value !== 'string')) return null;
-  const number = typeof value === 'string' ? Number.parseInt(value, 16) : value;
+  const number = Number(value);
   if (!Number.isInteger(number)) return null;
   const unsigned = number >>> 0;
   return `0x${unsigned.toString(16).padStart(8, '0')} · ${unsigned}`;
@@ -101,8 +101,8 @@ function loadIgnoredLogTypes() {
     return Array.isArray(saved) ? saved.filter((item) => item && typeof item.key === 'string' && typeof item.label === 'string') : [];
   } catch { return []; }
 }
-export function EventConsole({ events, selectedSession, onClear, onVisibleCount }) {
-  const [autoScroll, setAutoScroll] = useState(false);
+export function EventConsole({ events, activeSession, onClear, onVisibleCount }) {
+  const [autoScroll, setAutoScroll] = useState(true);
   const [expanded, setExpanded] = useState(null);
   const [jsonEvent, setJsonEvent] = useState(null);
   const [ignoredOpen, setIgnoredOpen] = useState(false);
@@ -122,7 +122,7 @@ export function EventConsole({ events, selectedSession, onClear, onVisibleCount 
   const restore = (key) => setIgnoredTypes((current) => current.filter((item) => item.key !== key));
   return <>
     <section className="event-console">
-      <header className="log-toolbar"><strong>Log</strong><span className="log-client">{selectedSession ? `client #${shortId(selectedSession, 5, 3)}` : '— select client —'}</span><button className="log-filter-button" onClick={() => setIgnoredOpen(true)}>ignored ({ignoredTypes.length})</button><label><input type="checkbox" checked={autoScroll} onChange={(e) => setAutoScroll(e.target.checked)}/> auto-scroll</label><button className="log-clear-button" onClick={onClear}>clear</button></header>
+      <header className="log-toolbar"><strong>Log</strong><span className="log-client">{activeSession ? `active #${shortId(activeSession, 5, 3)}` : '— no active client —'}</span><button className="log-filter-button" onClick={() => setIgnoredOpen(true)}>ignored ({ignoredTypes.length})</button><label><input type="checkbox" checked={autoScroll} onChange={(e) => setAutoScroll(e.target.checked)}/> auto-scroll</label><button className="log-clear-button" onClick={onClear}>clear</button></header>
       <div className="log-body" ref={body}>{visibleEvents.length ? visibleEvents.map((event) => { const incoming = event.direction === 'received'; const constructor = sentConstructor(event); const open = expanded === event.id; const failed = event.status === 'error' || Boolean(event.error); return <div key={event.id} className={`log-row ${open ? 'is-expanded' : ''} ${failed ? 'is-error' : ''}`}><div className="log-row__header"><button className="log-row__main" aria-expanded={open} onClick={() => setExpanded(open ? null : event.id)}><span className="log-arrow">›</span><time>{event.time}</time><i className={failed ? 'dir-error' : incoming ? 'dir-in' : 'dir-out'}>{failed ? 'ERR' : incoming ? 'IN' : 'OUT'}</i><span className="log-event-summary"><strong>{eventLabel(event)}</strong>{constructor && <code className="log-constructor" title={constructor}>{constructor}</code>}{failed && <em title={event.error}>{event.error}</em>}</span><small>{event.bytes ? `${event.bytes}b` : ''}</small></button>
         <div className="log-row__actions">
           <button type="button" className="log-row__json" onClick={() => setJsonEvent(event)}>View JSON</button>
@@ -136,50 +136,81 @@ export function EventConsole({ events, selectedSession, onClear, onVisibleCount 
   </>;
 }
 
-export function RequestConsole({ connected, busy, onExecute }) {
+export function RequestConsole({ connected, connectedCount, session, busy, onExecute }) {
   const [code, setCode] = useState(TL_SNIPPETS[0].code);
   const [snippetOpen, setSnippetOpen] = useState(false);
-  const [loop, setLoop] = useState(false);
+  const [loopActive, setLoopActive] = useState(false);
+  const [target, setTarget] = useState('selected');
+  const [resultsOpen, setResultsOpen] = useState(false);
+  const canExecute = target === 'all' ? connectedCount > 0 : connected;
+  useEffect(() => { setLoopActive(false); }, [connected, session, target]);
   const [intervalSeconds, setIntervalSeconds] = useState(5);
   const [result, setResult] = useState({ state: 'idle', text: 'ready' });
   const executing = useRef(false);
 
   const execute = useCallback(async () => {
-    if (!connected || executing.current) return;
+    if (!canExecute || executing.current) return false;
     executing.current = true; setResult({ state: 'running', text: 'sending…' });
     try {
-      const response = await onExecute(code);
-      setResult({ state: 'success', text: `${response.response_class?.split('\\').pop() || 'OK'} · ${response.latency_ms} ms`, base64: response.response_base64, bytes: response.response_bytes });
+      const response = await onExecute(code, target);
+      if (response.results) {
+        const failures = response.results.filter((item) => item.error).length;
+        setResult({ state: failures ? 'error' : 'success', text: `${response.results.length - failures} succeeded · ${failures} failed`, clients: response.results });
+        if (!loopActive) setResultsOpen(true);
+      } else {
+        setResult({ state: 'success', text: `${response.response_class?.split('\\').pop() || 'OK'} · ${response.latency_ms} ms`, base64: response.response_base64, bytes: response.response_bytes });
+      }
     } catch (error) { setResult({ state: 'error', text: error.message, base64: error.responseBase64, bytes: error.responseBytes }); }
     finally { executing.current = false; }
-  }, [code, connected, onExecute]);
+    return true;
+  }, [canExecute, code, loopActive, onExecute, target]);
 
   useEffect(() => {
-    if (!loop || !connected) return undefined;
-    execute();
-    const timer = window.setInterval(execute, Math.max(1, intervalSeconds) * 1000);
-    return () => window.clearInterval(timer);
-  }, [connected, execute, intervalSeconds, loop]);
+    if (!loopActive || !canExecute) return undefined;
+    let cancelled = false;
+    let timer;
+    const run = async () => {
+      await execute();
+      if (!cancelled) timer = window.setTimeout(run, Math.min(3600, Math.max(0.1, Number(intervalSeconds) || 0.1)) * 1000);
+    };
+    run();
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [canExecute, execute, intervalSeconds, loopActive]);
 
   return <>
     <section className="request-console">
-      <header className="request-toolbar"><span>Send to:</span><b>selected client</b><span>every</span><input type="number" min="1" max="3600" value={intervalSeconds} onChange={(e) => setIntervalSeconds(Number(e.target.value))}/><span>s</span><Button tone={loop ? 'danger' : 'success'} onClick={() => setLoop(!loop)} disabled={!connected}>{loop ? '■ Stop loop' : '▶ Loop'}</Button><div/><Button onClick={() => setSnippetOpen(true)}>▣ Snippets</Button><Button tone="primary" onClick={execute} disabled={!connected || busy}>Exec (Ctrl+Enter)</Button></header>
-      <textarea value={code} onChange={(e) => setCode(e.target.value)} onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); execute(); } }} spellCheck="false" aria-label="Telegram TL request JSON"/>
-      <footer><span className={`request-state request-state--${result.state}`}>{result.state}</span><code>{result.text}</code>{result.bytes ? <Button icon="copy" onClick={() => navigator.clipboard.writeText(result.base64 || '')} disabled={!result.base64} title={result.base64 ? 'Raw server response (TL bytes, base64)' : 'Response too large to include'}>Copy raw base64 ({result.bytes.toLocaleString()} B)</Button> : null}</footer>
+      <header className="request-toolbar"><span>Send to:</span><select aria-label="Send to" value={target} disabled={loopActive} onChange={(event) => setTarget(event.target.value)}><option value="selected">{session ? `Selected #${shortId(session, 5, 3)}` : 'Selected client'}</option><option value="all">All connected clients ({connectedCount})</option></select><span>every</span><input aria-label="Loop interval in seconds" type="number" min="0.1" step="0.1" max="3600" value={intervalSeconds} onChange={(e) => setIntervalSeconds(e.target.value)}/><span>s</span><Button tone={loopActive ? 'danger' : 'success'} onClick={() => setLoopActive((value) => !value)} disabled={!canExecute && !loopActive}>{loopActive ? '■ Stop loop' : '▶ Loop'}</Button>{loopActive && <span className="loop-indicator">running</span>}<div/><Button onClick={() => setSnippetOpen(true)}>▣ Snippets</Button><Button tone="primary" onClick={execute} disabled={!canExecute || busy}>Exec (Ctrl+Enter)</Button></header>
+      <textarea value={code} onChange={(e) => setCode(e.target.value)} onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); if (!busy) execute(); } }} spellCheck="false" aria-label="TL request code"/>
+      <footer><span className={`request-state request-state--${result.state}`}>{result.state}</span><code>{result.text}</code>{result.bytes ? <Button icon="copy" onClick={() => navigator.clipboard.writeText(result.base64 || '')} disabled={!result.base64} title={result.base64 ? 'Raw server response (TL bytes, base64)' : 'Response too large to include'}>Copy raw base64 ({result.bytes.toLocaleString()} B)</Button> : null}{result.clients && <Button onClick={() => setResultsOpen(true)}>Client results</Button>}</footer>
     </section>
     <SnippetPicker open={snippetOpen} onClose={() => setSnippetOpen(false)} onUse={(snippet) => { setCode(snippet.code); setSnippetOpen(false); }}/>
+    <ClientResults open={resultsOpen && Boolean(result.clients)} rows={result.clients || []} onClose={() => setResultsOpen(false)}/>
   </>;
 }
 
 function SnippetPicker({ open, onClose, onUse }) {
   const [query, setQuery] = useState(''); const [category, setCategory] = useState('All');
+  const searchRef = useRef(null);
   const categories = useMemo(() => ['All', ...new Set(TL_SNIPPETS.map((item) => item.cat))], []);
-  const rows = TL_SNIPPETS.filter((item) => (category === 'All' || item.cat === category) && `${item.name} ${item.desc}`.toLowerCase().includes(query.toLowerCase()));
-  return <Modal open={open} wide title="TL snippets" onClose={onClose} actions={<Button onClick={onClose}>Close</Button>}><div className="snippet-tools"><label><Icon name="search" size={13}/><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="filter methods"/></label><div>{categories.map((item) => <button key={item} className={item === category ? 'is-active' : ''} onClick={() => setCategory(item)}>{item}</button>)}</div></div><div className="snippet-list">{rows.map((item) => <button key={`${item.cat}:${item.name}`} onClick={() => onUse(item)}><span>{item.cat}</span><strong>{item.name}</strong><small>{item.desc}</small></button>)}</div></Modal>;
+  const normalized = query.trim().toLowerCase();
+  const rows = TL_SNIPPETS.filter((item) => (category === 'All' || item.cat === category) && `${item.cat} ${item.name} ${item.desc} ${item.code}`.toLowerCase().includes(normalized));
+  useEffect(() => { if (open) window.setTimeout(() => searchRef.current?.focus(), 0); }, [open]);
+  return <Modal open={open} wide title="TL snippets" onClose={onClose} actions={<><span className="snippet-count">{rows.length} of {TL_SNIPPETS.length} methods</span><Button onClick={onClose}>Close</Button></>}><div className="snippet-tools"><label><Icon name="search" size={14}/><input ref={searchRef} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search method, description or code…"/>{query && <button aria-label="Clear search" onClick={() => setQuery('')}>×</button>}</label><select aria-label="Snippet category" value={category} onChange={(event) => setCategory(event.target.value)}>{categories.map((item) => <option key={item}>{item}</option>)}</select></div><div className="snippet-list">{rows.length ? rows.map((item) => <button key={`${item.cat}:${item.name}`} onClick={() => onUse(item)}><span>{item.cat}</span><strong>{item.name}</strong><small>{item.desc}</small></button>) : <div className="snippet-empty"><strong>No matching methods</strong><small>Try another search or category.</small></div>}</div></Modal>;
+}
+
+function ClientResults({ open, rows, onClose }) {
+  const [query, setQuery] = useState('');
+  const failures = rows.filter((item) => item.error).length;
+  const filtered = rows.filter((item) => `${item.session} ${item.responseClass || ''} ${item.error || ''}`.toLowerCase().includes(query.trim().toLowerCase()));
+  const copy = () => navigator.clipboard.writeText(JSON.stringify(rows, null, 2));
+  return <Modal open={open} wide title="Client results" onClose={onClose} actions={<><Button icon="copy" onClick={copy}>Copy JSON</Button><Button onClick={onClose}>Close</Button></>}>
+    <div className="client-results-summary"><span><b>{rows.length - failures}</b> succeeded</span><span className={failures ? 'has-errors' : ''}><b>{failures}</b> failed</span><label><Icon name="search" size={13}/><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Filter session or error…"/></label></div>
+    <div className="client-results"><div className="client-results__head"><span>Session</span><span>Status</span><span>Response / error</span><span>Latency</span></div>{filtered.length ? filtered.map(({ session: name, responseClass, latency, error }) => <div className="client-results__row" key={name}><code title={name}>{name}</code><span className={`result-badge ${error ? 'is-error' : 'is-success'}`}>{error ? 'failed' : 'success'}</span><span>{error || responseClass?.split('\\').pop() || 'OK'}</span><code>{error ? '—' : `${latency ?? '—'} ms`}</code></div>) : <div className="client-results__empty">No matching client results.</div>}</div>
+  </Modal>;
 }
 
 export function MetricsBar({ status, eventCount }) {
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(false);
   const metrics = [
     ['uptime', status.status === 'connected' ? `${status.uptime_seconds || 0}s` : '—'], ['sequence', status.sequence ?? '—'], ['events', eventCount],
     ['salts', status.server_salt_count ?? '—'], ['pfs', status.pfs_enabled ? 'on' : 'off'], ['auth', status.authorization_state || '—'],
@@ -188,12 +219,15 @@ export function MetricsBar({ status, eventCount }) {
 }
 
 export function NewSessionModal({ open, defaults, servers, busy, onClose, onSubmit }) {
-  const [form, setForm] = useState({ name: '', ...defaults, ...PROFILE_PRESETS.android });
+  const [form, setForm] = useState({ name: '', count: '1', ...defaults, ...PROFILE_PRESETS.android });
   const [serverIndex, setServerIndex] = useState('');
-  useEffect(() => { if (open) { setForm({ name: '', ...defaults, ...PROFILE_PRESETS.android }); setServerIndex(''); } }, [defaults, open]);
+  useEffect(() => { if (open) { setForm({ name: '', count: '1', ...defaults, ...PROFILE_PRESETS.android }); setServerIndex(''); } }, [defaults, open]);
   const change = (key, value) => setForm((current) => ({ ...current, [key]: value }));
   const chooseServer = (value) => { setServerIndex(value); if (value === '') return; const server = servers[Number(value)]; if (!server) return; const dc = Number(server.name.match(/dc\s*(\d+)/i)?.[1] || form.dc); setForm((current) => ({ ...current, host: server.ip, port: server.port, dc })); };
-  return <Modal open={open} wide title="Create client session" onClose={onClose} actions={<><Button onClick={onClose}>Cancel</Button><Button tone="primary" icon="plus" disabled={busy} onClick={() => onSubmit({ ...form, name: sanitizeSessionAlias(form.name) })}>Create & connect</Button></>}><label className="field server-picker"><span>Server from config/servers.json</span><select value={serverIndex} onChange={(e) => chooseServer(e.target.value)}><option value="">Custom / default endpoint</option>{servers.map((server, index) => <option key={`${server.name}:${server.ip}:${server.port}`} value={index}>{server.name} — {server.ip}:{server.port}</option>)}</select></label><div className="profile-presets"><span>Client preset:</span>{Object.entries(PROFILE_PRESETS).map(([key, preset]) => <button key={key} className={form.client_type === key ? 'is-active' : ''} onClick={() => setForm((current) => ({ ...current, ...preset }))}>{key}</button>)}</div><div className="form-grid"><label className="field field--wide"><span>Session name (optional)</span><input value={form.name} onChange={(e) => change('name', e.target.value)} onBlur={(e) => change('name', sanitizeSessionAlias(e.target.value))} placeholder="dev-account — leave blank to generate" maxLength={64} autoFocus/><small>Spaces and unsupported characters are converted automatically. Leave the name blank to generate an alias.</small></label><label className="field"><span>Host</span><input value={form.host} onChange={(e) => change('host', e.target.value)}/></label><label className="field"><span>Port</span><input type="number" value={form.port} onChange={(e) => change('port', Number(e.target.value))}/></label><label className="field"><span>DC</span><input type="number" value={form.dc} onChange={(e) => change('dc', Number(e.target.value))}/></label><label className="field"><span>Device model</span><input value={form.device_model} onChange={(e) => change('device_model', e.target.value)}/></label><label className="field"><span>System version</span><input value={form.system_version} onChange={(e) => change('system_version', e.target.value)}/></label><label className="field"><span>App version</span><input value={form.app_version} onChange={(e) => change('app_version', e.target.value)}/></label><label className="field"><span>Language code</span><input value={form.language_code} onChange={(e) => change('language_code', e.target.value)}/></label></div></Modal>;
+  const count = Number(form.count);
+  const validCount = Number.isSafeInteger(count) && count >= 1;
+  const close = () => { if (!busy) onClose(); };
+  return <Modal open={open} wide title="Create client session" onClose={close} actions={<><Button disabled={busy} onClick={close}>Cancel</Button><Button tone="primary" icon="plus" disabled={busy || !validCount} onClick={() => onSubmit({ ...form, count, name: sanitizeSessionAlias(form.name) })}>{count > 1 ? `Create ${count} sessions` : 'Create & connect'}</Button></>}><label className="field server-picker"><span>Server from config/servers.json</span><select value={serverIndex} onChange={(e) => chooseServer(e.target.value)}><option value="">Custom / default endpoint</option>{servers.map((server, index) => <option key={`${server.name}:${server.ip}:${server.port}`} value={index}>{server.name} — {server.ip}:{server.port}</option>)}</select></label><div className="profile-presets"><span>Client preset:</span>{Object.entries(PROFILE_PRESETS).map(([key, preset]) => <button key={key} className={form.client_type === key ? 'is-active' : ''} onClick={() => setForm((current) => ({ ...current, ...preset }))}>{key}</button>)}</div><div className="form-grid"><label className="field field--wide"><span>Number of sessions</span><input type="number" min="1" step="1" required disabled={busy} value={form.count} onChange={(e) => change('count', e.target.value)}/>{count > 1 && <small>Sessions are created concurrently and stay connected.</small>}</label>{count <= 1 && <label className="field field--wide"><span>Session name (optional)</span><input value={form.name} onChange={(e) => change('name', e.target.value)} onBlur={(e) => change('name', sanitizeSessionAlias(e.target.value))} placeholder="dev-account — leave blank to generate" maxLength={64} autoFocus/><small>Spaces and unsupported characters are converted automatically. Leave the name blank to generate an alias.</small></label>}<label className="field"><span>Host</span><input value={form.host} onChange={(e) => change('host', e.target.value)}/></label><label className="field"><span>Port</span><input type="number" value={form.port} onChange={(e) => change('port', Number(e.target.value))}/></label><label className="field"><span>DC</span><input type="number" value={form.dc} onChange={(e) => change('dc', Number(e.target.value))}/></label><label className="field"><span>Device model</span><input value={form.device_model} onChange={(e) => change('device_model', e.target.value)}/></label><label className="field"><span>System version</span><input value={form.system_version} onChange={(e) => change('system_version', e.target.value)}/></label><label className="field"><span>App version</span><input value={form.app_version} onChange={(e) => change('app_version', e.target.value)}/></label><label className="field"><span>Language code</span><input value={form.language_code} onChange={(e) => change('language_code', e.target.value)}/></label></div></Modal>;
 }
 
 export function ServerManager({ open, servers, busy, onClose, onSave }) {
@@ -232,8 +266,8 @@ export function AuthorizeModal({ session, busy, onClose, onSendCode, onSignIn, o
   </Modal>;
 }
 
-export function SessionManager({ open, sessions, selectedName, status, busy, onClose, onSelect, onConnect, onAuthorize, onDelete }) {
-  return <Modal open={open} wide title="Session files" onClose={onClose} actions={<Button onClick={onClose}>Close</Button>}><div className="session-table"><div className="session-table__head"><span>Identity</span><span>Endpoint</span><span>Authorization</span><span>State</span><span/></div>{sessions.map((session) => { const active = status.saved_session === session.name; const logged = session.authorization?.state === 'logged_in'; return <div key={session.name} className={session.name === selectedName ? 'is-selected' : ''} onClick={() => onSelect(session.name)}><span><strong>{session.authorization?.display_name || session.name}</strong><small>{shortId(session.name)}</small></span><code>{session.connection.host}:{session.connection.port}</code><span className={`table-tag ${logged ? 'is-good' : ''}`}>{logged ? 'authorized' : 'anonymous'}</span><span className={`table-tag ${active && status.status === 'connected' ? 'is-live' : ''}`}>{active && status.status === 'connected' ? 'connected' : 'saved'}</span><span className="table-actions"><button disabled={busy || (active && status.status === 'connected')} onClick={(e) => { e.stopPropagation(); onConnect(session.name); }}>connect</button>{!logged && <button onClick={(e) => { e.stopPropagation(); onAuthorize(session); }}>auth</button>}<button className="is-danger" onClick={(e) => { e.stopPropagation(); onDelete(session.name); }}>delete</button></span></div>; })}</div></Modal>;
+export function SessionManager({ open, sessions, selectedName, statuses, connecting, busy, onClose, onSelect, onConnect, onAuthorize, onDelete, onDeleteAll }) {
+  return <Modal open={open} wide title="Session files" onClose={onClose} actions={<><Button tone="danger" disabled={busy || !sessions.length || Object.values(connecting).some(Boolean)} onClick={onDeleteAll}>Delete all sessions</Button><Button onClick={onClose}>Close</Button></>}><div className="session-table"><div className="session-table__head"><span>Identity</span><span>Endpoint</span><span>Authorization</span><span>State</span><span/></div>{sessions.map((session) => { const online = statuses[session.name]?.status === 'connected'; const pending = connecting[session.name]; const logged = session.authorization?.state === 'logged_in'; return <div key={session.name} className={session.name === selectedName ? 'is-selected' : ''} onClick={() => onSelect(session.name)}><span><strong>{session.authorization?.display_name || session.name}</strong><small>{shortId(session.name)}</small></span><code>{session.connection.host || 'Telegram'}:{session.connection.port}</code><span className={`table-tag ${logged ? 'is-good' : ''}`}>{logged ? 'authorized' : 'anonymous'}</span><span className={`table-tag ${online ? 'is-live' : ''}`}>{online ? 'connected' : pending ? 'connecting' : 'saved'}</span><span className="table-actions"><button disabled={pending || online} onClick={(e) => { e.stopPropagation(); onConnect(session.name); }}>{online ? 'connected' : pending ? 'connecting' : 'connect'}</button>{!logged && <button onClick={(e) => { e.stopPropagation(); onAuthorize(session); }}>auth</button>}<button className="is-danger" disabled={busy || pending} onClick={(e) => { e.stopPropagation(); onDelete(session.name); }}>delete</button></span></div>; })}</div></Modal>;
 }
 
 export function SessionInfo({ session, status, onClose, onCopy }) {

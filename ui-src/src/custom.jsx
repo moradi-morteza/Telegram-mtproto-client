@@ -182,7 +182,7 @@ export function CustomRequests({ open, session, connected, onClose, notify }) {
   const run = async () => {
     setState((value) => ({ ...value, [active]: { status: 'running' } }));
     try {
-      const data = await api('/api/custom/chats', { kind: request.kind });
+      const data = await api('/api/custom/chats', { kind: request.kind, session });
       setState((value) => ({ ...value, [active]: { status: 'done', data } }));
     } catch (error) {
       setState((value) => ({ ...value, [active]: { status: 'error', error: error.message, raw: error.responseBase64, rawBytes: error.responseBytes } }));

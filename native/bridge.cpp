@@ -1,6 +1,7 @@
 #include "ConnectionsManager.h"
 #include "MTProtoScheme.h"
 #include "NativeByteBuffer.h"
+#include <algorithm>
 #include <mutex>
 #include <unordered_map>
 #include <iostream>
@@ -15,12 +16,22 @@ static std::string hex(const uint8_t *bytes, size_t count) {
     return result;
 }
 
+static std::mutex outputLock;
+
 class Delegate final : public ConnectiosManagerDelegate {
 public:
     void onUpdate(int32_t) override {}
     void onSessionCreated(int32_t) override {}
     void onConnectionStateChanged(ConnectionState, int32_t) override {}
-    void onUnparsedMessageReceived(int64_t, NativeByteBuffer *, ConnectionType, int32_t) override {}
+    void onUnparsedMessageReceived(int64_t messageId, NativeByteBuffer *buffer, ConnectionType, int32_t) override {
+        const auto size = buffer->limit() - buffer->position();
+        if (size < 4) return;
+        // Limit the event payload independently of the RPC reply stream.
+        const auto captured = std::min(size, uint32_t{64 * 1024});
+        const auto payload = hex(buffer->bytes() + buffer->position(), captured);
+        std::lock_guard<std::mutex> guard(outputLock);
+        std::cout << "update " << messageId << ' ' << payload << std::endl;
+    }
     void onLogout(int32_t) override {}
     void onUpdateConfig(TL_config *, int32_t) override {}
     void onInternalPushReceived(int32_t) override {}
@@ -45,7 +56,10 @@ int main(int argc, char **argv) {
                     false, false, false, true, NETWORK_TYPE_WIFI, 0);
     if (*argv[11]) connection.setProxySettings("127.0.0.1", std::stoul(argv[11]), "", "", "");
     if (*argv[8]) connection.applyDatacenterAddress(std::stoul(argv[10]), argv[8], std::stoul(argv[9]));
-    std::cout << "ready" << std::endl;
+    {
+        std::lock_guard<std::mutex> guard(outputLock);
+        std::cout << "ready" << std::endl;
+    }
     struct Requests {
         std::mutex lock;
         std::unordered_map<uint64_t, int32_t> tokens;
@@ -61,7 +75,7 @@ int main(int argc, char **argv) {
             int64_t user;
             if (!(input >> user)) return 2;
             connection.setUserId(user);
-            std::lock_guard<std::mutex> guard(requests->lock);
+            std::lock_guard<std::mutex> guard(outputLock);
             std::cout << "reply " << id << " ok" << std::endl;
         } else if (action == "cancel") {
             std::lock_guard<std::mutex> guard(requests->lock);
@@ -86,8 +100,11 @@ int main(int argc, char **argv) {
             std::lock_guard<std::mutex> guard(requests->lock);
             requests->tokens[id] = connection.sendRequest(request.release(),
                 [requests, id](TLObject *object, TL_error *error, int32_t, int64_t, int64_t, int32_t) {
-                    std::lock_guard<std::mutex> guard(requests->lock);
-                    if (!requests->tokens.erase(id)) return;
+                    {
+                        std::lock_guard<std::mutex> guard(requests->lock);
+                        if (!requests->tokens.erase(id)) return;
+                    }
+                    std::lock_guard<std::mutex> guard(outputLock);
                     std::cout << "reply " << id << ' ';
                     if (error) {
                         std::cout << "error " << error->code << ' ' <<

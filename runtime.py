@@ -1,6 +1,7 @@
 """Local session management and Telegram RPC adapter."""
 import base64
 import collections
+from contextlib import contextmanager
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 import datetime
 import json
@@ -15,7 +16,7 @@ import time
 from pathlib import Path
 
 from proxy import ProxyRelay
-from tl import Schema
+from tl import Reader, Schema
 from srp import password_proof
 
 ROOT = Path(__file__).resolve().parent
@@ -52,13 +53,15 @@ def peer(data):
     return object_(names[kind], **fields)
 
 class Session:
-    def __init__(self, directory, metadata, api_id):
+    def __init__(self, directory, metadata, api_id, on_update):
         self.directory = directory
         self.metadata = metadata
         self.pending = None
+        self.on_update = on_update
         self.started = time.monotonic()
         self.lock = threading.Lock()
         self.write_lock = threading.Lock()
+        self.command_lock = threading.Lock()
         self.requests = {}
         self.next_request = 1
         self.reader = None
@@ -99,6 +102,10 @@ class Session:
         try:
             for line in self.process.stdout:
                 prefix, _, result = line.rstrip("\n").partition(" ")
+                if prefix == "update":
+                    message_id, _, body = result.partition(" ")
+                    self.on_update(self, message_id, body)
+                    continue
                 if prefix != "reply":
                     continue
                 request_id, _, response = result.partition(" ")
@@ -165,9 +172,9 @@ class Runtime:
         self.api_hash = os.getenv("TELEGRAM_API_HASH", "")
         self.sessions_dir = DATA / "sessions"
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
-        self.active = None
-        self.status_error = None
-        self.events = collections.deque(maxlen=600)
+        self.clients = {}
+        self.transitioning = set()
+        self.events = {}
         self.next_event = 1
         self.lock = threading.RLock()
 
@@ -191,94 +198,148 @@ class Runtime:
                 results.append(self.metadata(path.name))
             except (ValueError, OSError) as error:
                 warnings.append({"name": path.name, "error": str(error)})
-        return {"sessions": results, "warnings": warnings,
-                "current": self.active.metadata["name"] if self.active else None}
+        return {"sessions": results, "warnings": warnings}
 
-    def status(self):
-        session = self.active
-        if session is None or session.process.poll() is not None:
-            return {"status": "disconnected", "last_connection_error": self.status_error}
-        info = session.metadata
-        auth = info["authorization"]
-        return {"status": "connected", "saved_session": info["name"], "dc": info["connection"]["dc"],
-                "pfs_enabled": True, "initialized": True, "client_profile": info["connection"]["client_type"],
-                "endpoint": f"{info['connection']['host'] or 'Telegram'}:{info['connection']['port']}",
-                "uptime_seconds": int(time.monotonic() - session.started),
-                "authorization_state": auth["state"], "authorized_user_id": auth.get("user_id"),
-                "authorized_user_name": auth.get("display_name")}
+    @contextmanager
+    def transition(self, name):
+        self.directory(name)
+        with self.lock:
+            if name in self.transitioning:
+                raise ValueError("Session is already changing connection state")
+            self.transitioning.add(name)
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.transitioning.remove(name)
+
+    def status(self, name=None):
+        with self.lock:
+            if name is None:
+                return {"clients": {key: self.status(key) for key in self.clients}}
+            session = self.clients.get(name)
+            if session is None or session.process.poll() is not None:
+                return {"status": "disconnected", "saved_session": name}
+            info = session.metadata
+            auth = info["authorization"]
+            return {"status": "connected", "saved_session": name, "dc": info["connection"]["dc"],
+                    "pfs_enabled": True, "initialized": True, "client_profile": info["connection"]["client_type"],
+                    "endpoint": f"{info['connection']['host'] or 'Telegram'}:{info['connection']['port']}",
+                    "uptime_seconds": int(time.monotonic() - session.started),
+                    "authorization_state": auth["state"], "authorized_user_id": auth.get("user_id"),
+                    "authorized_user_name": auth.get("display_name")}
 
     def connect(self, name, profile=None):
         if self.api_id <= 0:
             raise ValueError("Set TELEGRAM_API_ID before connecting")
         directory = self.directory(name)
-        if profile is not None:
-            if (directory / "session.json").exists():
-                raise ValueError("Session name already exists")
-            connection = {"host": str(profile.get("host") or ""), "port": integer(profile.get("port", 443), 1, 65535),
-                          "dc": integer(profile.get("dc", 2), 1, 5), "pfs": True, "initialize": True}
-            for key, default in {"device_model": "Desktop", "system_version": "Linux",
-                                 "app_version": "1.0", "language_code": "en", "client_type": "desktop"}.items():
-                connection[key] = str(profile.get(key) or default)[:128]
-            directory.mkdir(exist_ok=True)
-            put_json(directory / "session.json", {"name": name, "connection": connection,
-                     "created_at": int(time.time()), "updated_at": int(time.time()),
-                     "authorization": {"state": "anonymous"}, "has_state": False})
-        metadata = self.metadata(name)
-        self.disconnect()
-        session = None
-        try:
-            session = Session(directory, metadata, self.api_id)
-            self.rpc("help.getConfig", kind=0, dc=metadata["connection"]["dc"] if metadata["connection"]["host"] else 0,
-                     session=session)
-        except Exception as error:
-            if session:
+        with self.transition(name):
+            if profile is not None:
+                if (directory / "session.json").exists():
+                    raise ValueError("Session name already exists")
+                connection = {"host": str(profile.get("host") or ""), "port": integer(profile.get("port", 443), 1, 65535),
+                              "dc": integer(profile.get("dc", 2), 1, 5), "pfs": True, "initialize": True}
+                for key, default in {"device_model": "Desktop", "system_version": "Linux",
+                                     "app_version": "1.0", "language_code": "en", "client_type": "desktop"}.items():
+                    connection[key] = str(profile.get(key) or default)[:128]
+                directory.mkdir(exist_ok=True)
+                put_json(directory / "session.json", {"name": name, "connection": connection,
+                         "created_at": int(time.time()), "updated_at": int(time.time()),
+                         "authorization": {"state": "anonymous"}, "has_state": False})
+            if self.status(name)["status"] == "connected":
+                return self.status(name)
+            metadata = self.metadata(name)
+            self.close_client(name)
+            session = Session(directory, metadata, self.api_id, self.record_update)
+            try:
+                self.rpc("help.getConfig", kind=0, dc=metadata["connection"]["dc"] if metadata["connection"]["host"] else 0,
+                         session=session)
+                with self.lock:
+                    self.clients[name] = session
+                    session.metadata["has_state"] = True
+                    self.save(session)
+                    return self.status(name)
+            except Exception:
+                with self.lock:
+                    self.clients.pop(name, None)
                 session.close()
-            self.status_error = str(error)
-            raise
-        session.metadata["has_state"] = True
-        self.save(session)
-        self.active = session
-        self.status_error = None
-        return self.status()
+                raise
 
-    def disconnect(self):
-        if self.active:
-            self.active.close()
-            self.active = None
-        return self.status()
+    def close_client(self, name):
+        with self.lock:
+            session = self.clients.pop(name, None)
+        if session:
+            session.close()
 
-    def save(self, session=None):
-        session = session or self.require()
-        session.metadata["updated_at"] = int(time.time())
-        put_json(session.directory / "session.json", session.metadata)
-        return session.metadata
+    def disconnect(self, name):
+        with self.transition(name):
+            self.close_client(name)
+            return self.status(name)
+
+    def shutdown(self):
+        for name in self.status()["clients"]:
+            self.disconnect(name)
+
+    def save(self, session):
+        with self.lock:
+            if self.clients.get(session.metadata["name"]) is not session:
+                raise ValueError("Connect the selected session first")
+            session.metadata["updated_at"] = int(time.time())
+            put_json(session.directory / "session.json", session.metadata)
+            return session.metadata
 
     def delete(self, name):
-        self.metadata(name)
-        if self.active and self.active.metadata["name"] == name:
-            self.disconnect()
-        shutil.rmtree(self.directory(name))
+        with self.transition(name):
+            self.metadata(name)
+            self.close_client(name)
+            shutil.rmtree(self.directory(name))
+            with self.lock:
+                self.events.pop(name, None)
         return self.sessions()
 
-    def require(self, name=None):
-        session = self.active
-        if session is None or session.process.poll() is not None or (name and name != session.metadata["name"]):
-            raise ValueError("Connect the selected session first")
-        return session
+    def require(self, name):
+        self.directory(name)
+        with self.lock:
+            session = self.clients.get(name)
+            if session is None or session.process.poll() is not None:
+                raise ValueError("Connect the selected session first")
+            return session
 
     def record(self, session, direction, name, **details):
         with self.lock:
             now = datetime.datetime.now()
-            self.events.append(dict(id=self.next_event, direction=direction, kind=name, message=name,
-                                    time=now.strftime("%H:%M:%S.%f")[:-3], timestamp=now.timestamp(),
-                                    session_name=session.metadata["name"], **details))
+            session_name = session.metadata["name"]
+            events = self.events.setdefault(session_name, collections.deque(maxlen=600))
+            events.append(dict(id=self.next_event, direction=direction, kind=name, message=name,
+                               time=now.strftime("%H:%M:%S.%f")[:-3], timestamp=now.timestamp(),
+                               session_name=session_name, **details))
             self.next_event += 1
 
-    def rpc(self, method, params=None, *, dc=0, kind=1, session=None):
-        session = session or self.require()
+    def record_update(self, session, message_id, body):
+        try:
+            raw = bytes.fromhex(body)
+        except ValueError:
+            return
+        if len(raw) < 4:
+            return
+        code = int.from_bytes(raw[:4], "little")
+        definition = SCHEMA.constructors.get(code)
+        if definition is None or definition[3] != "Updates":
+            return
+        details = {"constructor": code, "message_id": message_id}
+        try:
+            # tgnet can pass the decrypted buffer with transport padding.
+            reader = Reader(SCHEMA, raw)
+            details["data"] = reader.read("Updates")
+            details["bytes"] = reader.offset
+        except (ValueError, RecursionError):
+            pass
+        self.record(session, "received", definition[0], **details)
+
+    def rpc(self, method, params=None, *, session, dc=0, kind=1):
         request, response_type = SCHEMA.request(method, params or {})
         started = time.monotonic()
-        self.record(session, "sent", method, constructor=f"{int.from_bytes(request[:4], 'little'):08x}", bytes=len(request))
+        self.record(session, "sent", method, constructor=int.from_bytes(request[:4], "little"), bytes=len(request))
         try:
             reply = session.exchange(f"rpc {int(dc)} {kind} {request.hex()}")
         except RpcError as error:
@@ -307,9 +368,13 @@ class Runtime:
         if not re.fullmatch(r"\+?[0-9]{6,15}", phone):
             raise ValueError("Enter an international phone number")
         name = data["session_name"]
-        if self.active is None or self.active.metadata["name"] != name:
+        if self.status(name)["status"] != "connected":
             self.connect(name)
         session = self.require(name)
+        with session.command_lock:
+            return self.request_code(session, phone)
+
+    def request_code(self, session, phone):
         result = self.rpc("auth.sendCode", dict(phone_number=phone, api_id=self.api_id, api_hash=self.api_hash,
                           settings=object_("codeSettings")), kind=0, session=session)["response"]
         if result["_"] == "auth.sentCodeSuccess":
@@ -319,8 +384,7 @@ class Runtime:
         session.pending = (phone, result["phone_code_hash"])
         return {"phone": "••••" + phone[-4:]}
 
-    def sign_in(self, data):
-        session = self.require(data["session_name"])
+    def sign_in(self, data, session):
         if session.pending is None or session.pending == ("password",):
             raise ValueError("Request a new sign-in code")
         phone, code_hash = session.pending
@@ -334,8 +398,7 @@ class Runtime:
             return {"password_required": True}
         return self.authorized(session, response)
 
-    def sign_in_password(self, data):
-        session = self.require(data["session_name"])
+    def sign_in_password(self, data, session):
         if session.pending != ("password",):
             raise ValueError("Submit the Telegram login code first")
         password = data["password"]
@@ -355,7 +418,7 @@ class Runtime:
         }
         session.pending = None
         self.save(session)
-        return {"status": self.status()}
+        return {"status": self.status(session.metadata["name"])}
 
     def account_updates(self, data):
         session = self.require(data["session"])
@@ -375,10 +438,10 @@ class Runtime:
             "limit": integer(data["limit"], 1, 100),
         }, session=session)
 
-    def chats(self, kind):
+    def chats(self, kind, name):
         if kind not in ("groups", "channels", "personal"):
             raise ValueError("Invalid chat kind")
-        session = self.require()
+        session = self.require(name)
         rows, raw_pages, seen_offsets = {}, [], set()
         started = time.monotonic()
         for folder in (0, 1):

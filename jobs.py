@@ -162,7 +162,7 @@ class Jobs:
                                  message=data.get("caption", ""), random_id=secrets.randbits(63)), session=session)
         delivery = {"peer_type": data["peer_type"], "peer_id": data["peer_id"], "latency_ms": reply["latency_ms"]}
         self.update(job, result={**result, "deliveries": [*result.get("deliveries", []), delivery]})
-        return {"job": job, "status": self.runtime.status(), "delivery": delivery}
+        return {"job": job, "status": self.runtime.status(session.metadata["name"]), "delivery": delivery}
 
     def export(self, job, session, directory):
         request = job["request"]
