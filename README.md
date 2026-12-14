@@ -1,81 +1,96 @@
 # Telegram MTProto Client
 
-A local Telegram MTProto panel based on the client pool UI. The Linux bridge builds
-Telegram Android's C++ `tgnet` and uses its `ConnectionsManager`,
-`TL_api_request`, and `TL_api_response`. The console uses a JSON representation
-of Telegram Desktop's layer 232 TL schema.
+A local research and debugging workbench for Telegram's MTProto API. It combines Telegram Android's native transport engine with a Python protocol adapter and a React panel for sending RPCs, inspecting TL responses, and observing updates across independent sessions.
 
-## Run
+I built this project to study how Telegram clients establish and reuse sessions, exchange binary Type Language (TL) messages, synchronize updates, and handle requests across data centers. The panel makes those behaviors observable and repeatable during protocol research, debugging, and client development. The [MTProto documentation](https://core.telegram.org/mtproto) describes the protocol layers explored here.
 
-Install Node.js 22, Python 3.10 or later, a C++17 compiler, OpenSSL 3 development
-headers, and zlib development headers. The build looks for Telegram Android at
-`../Telegram-android`. Set `TELEGRAM_ANDROID_SOURCE` to an absolute path for
-another checkout with the same tgnet API.
+## What you can do
 
-Set `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` in `.env`, then run the panel.
-The repository tracks `.env` with blank values. For credentials you want to
-keep out of Git, copy `.env` to `.env.local` and fill in the values there.
-The launcher reads `.env.local` after `.env`.
+| Feature | Research and development use |
+| --- | --- |
+| **JSON RPC console** | Build a Telegram API request from its method name and parameters. Use searchable examples to prototype client features or reproduce a specific RPC error. |
+| **Protocol event log** | Inspect incoming updates and outgoing RPCs for a selected session. Review constructor IDs, payload sizes, decoded JSON, and errors. Hide recurring event types to focus on the sequence under investigation. |
+| **Raw TL responses** | Copy base64-encoded response bytes when available. Compare the binary response with the decoded output, check constructor selection, or build a fixture for another decoder. |
+| **Independent session pool** | Create or reconnect sessions, run them simultaneously, and stop them individually or as a group. Compare behavior across your test accounts, saved device profiles, or data center settings. |
+| **Multi-session RPCs** | Send the same request to one session or all connected sessions. Compare response types, round-trip times, and failures in a per-session report. Repeat a read-only request to observe changes over time. |
+| **Authentication and session reuse** | Follow phone-code authorization and two-step verification with SRP. Reconnect saved sessions to reproduce authorization-dependent behavior across restarts. |
+| **Update and dialog tools** | Query account state and differences, inspect channel differences, and list personal chats, groups, or channels. Trace how update cursors and peer identifiers relate to client-side state. |
+| **Transfer tools and chat export** | Upload and download files, send an uploaded document, and export an authorized chat to HTML and a ZIP with JSON and optional attachments. Use transfer jobs to inspect progress and diagnose data center migration during downloads or exports. |
+| **Endpoint configuration and proxy support** | Save endpoint profiles and connect directly or through an HTTP CONNECT proxy. Compare connection behavior across network paths. |
+
+## How it works
+
+```text
+React panel → Python HTTP API → TL codec and session runtime
+                             → C++ bridge over stdin/stdout
+                             → Telegram Android tgnet → Telegram data center
+```
+
+- **Native transport** uses Telegram Android's `tgnet` for MTProto connections, cryptographic session handling, and RPC transport. The [C++ bridge](native/bridge.cpp) correlates replies to requests by ID and forwards incoming updates independently of RPC replies.
+- **Protocol adapter** uses a [Python TL codec](tl.py) to encode JSON requests and decode binary responses from the bundled layer 232 schema. The [session runtime](runtime.py) manages one bridge process per connected session and keeps their keys, connection state, and event logs separate.
+- **Developer tools** run through a [loopback HTTP API](server.py) and a [React interface](ui-src/src/App.jsx). [Transfer and export jobs](jobs.py) run in the background so the panel can report their progress.
+
+The protocol log presents events surfaced by the client and decoded RPC payloads. PFS and `initConnection` follow tgnet's behavior.
+
+## Run locally
+
+You need Linux, Node.js 22, Python 3.10+, a C++17 compiler, OpenSSL development headers, and zlib development headers. The bridge builds against a compatible Telegram Android source checkout. The revision below was verified for the native build.
+
+```bash
+git clone https://github.com/moradi-morteza/Telegram-mtproto-client.git
+cd Telegram-mtproto-client
+
+git clone --filter=blob:none --sparse https://github.com/DrKLO/Telegram.git ../Telegram-android
+git -C ../Telegram-android sparse-checkout set TMessagesProj/jni/tgnet
+git -C ../Telegram-android checkout f32ffeec763f0bdbf4bec25b52d654f77bff733d
+
+cp .env .env.local
+```
+
+Fill in `TELEGRAM_API_ID` and `TELEGRAM_API_HASH` in `.env.local` with your own [Telegram application credentials](https://core.telegram.org/api/obtaining_api_id). Then start the panel.
 
 ```bash
 ./run-ui.sh
 ```
 
-Open `http://127.0.0.1:8089`. Set `TELEGRAM_UI_PORT` to use another local port.
-Session metadata, MTProto keys, and job artifacts are stored under `.state/`.
-PFS and `initConnection` follow tgnet's defaults.
+Open <http://127.0.0.1:8089>. Set `TELEGRAM_UI_PORT` to change the port or `TELEGRAM_ANDROID_SOURCE` to use a different local source checkout. To test a proxied connection, set `TELEGRAM_HTTP_PROXY=http://127.0.0.1:8080` in `.env.local` and restart the panel.
 
-Set `TELEGRAM_HTTP_PROXY` in `.env` or `.env.local` to route all MTProto
-connections through an HTTP CONNECT proxy, for example
-`TELEGRAM_HTTP_PROXY=http://127.0.0.1:8080`. Leave it blank for direct TCP.
-Restart the panel after editing either file.
+<details>
+<summary>Run with Docker Compose on Linux</summary>
 
-## Docker
-
-On Linux, use Docker Compose with BuildKit. The build uses the same sibling
-Telegram Android checkout as the local build. To choose another checkout, set
-`TELEGRAM_ANDROID_SOURCE` to its absolute path.
-
-Put your API credentials and optional proxy URL in `.env.local`, then run:
+Docker Compose requires BuildKit and the same Telegram Android source checkout. Configure `.env.local` as above, then run:
 
 ```bash
 mkdir -p .state
 TELEGRAM_UID="$(id -u)" TELEGRAM_GID="$(id -g)" docker compose up --build -d
 ```
 
-Open `http://127.0.0.1:8089`. If another local process is on that port, set
-`TELEGRAM_UI_PORT` when you run Compose. The service uses host networking so
-the loopback panel stays local and can reach a proxy listening on the host.
-The state and server profile directories are mounted from the checkout.
-After editing the environment files, use `docker compose up -d` to apply
-the updated values.
+The service uses host networking for the loopback panel and optional local proxy. The state and server profile directories are mounted from the checkout. After changing environment values, run `docker compose up -d` again.
 
-## Request console
+</details>
 
-```json
-{"method":"updates.getState","params":{}}
-```
+## Try an RPC
 
-Represent a TL constructor with an `_` field, such as
-`{"_":"inputPeerSelf"}`. Pass 64-bit values as decimal strings and byte fields
-as base64. The console includes the decoded response in the log and exposes the
-raw TL response as base64.
+1. Create a session and connect it from the pool. Authorize the session with a Telegram account you control.
+2. Select the session and run this read-only request in the RPC console.
 
-## Transfers and exports
+   ```json
+   {
+     "method": "updates.getState",
+     "params": {}
+   }
+   ```
 
-Connect the authorized session in the monitor before starting an upload,
-download, export, or media send. Downloads and exports honor Telegram data-center
-migration responses. An upload's InputFile can be used to send a document with
-`messages.sendMedia`. Chat exports create an HTML view and a ZIP with message
-JSON and any fetched attachments.
+3. Inspect the response in the protocol log. The returned `pts`, `qts`, `seq`, and `date` provide a starting point for investigating update synchronization in the account updates panel.
 
-The Eitaa multi-connection load-test mode and command-line storm scripts are
-outside this port. Network-dependent functionality requires TCP reachability to
-Telegram data centers.
+Use an `_` field for TL constructors, such as `{"_":"inputPeerSelf"}`. Pass 64-bit integers as decimal strings and binary fields as base64 strings.
 
-## Sources
+The panel binds to loopback. Keep `.env.local`, the authorization keys under `.state/`, and any exported chats or logs containing account data out of shared repositories.
 
-Telegram Android supplies the native transport and session engine. The build
-copies its tgnet files into `build/tgnet/` and applies Linux/OpenSSL
-compatibility edits to that build copy. Telegram Desktop supplies the TL schema.
-The two-step password proof follows Telegram Web K's SRP implementation.
+## Upstream sources and notices
+
+- [Telegram Android](https://github.com/DrKLO/Telegram) supplies `tgnet`. The build copies the required sources and applies Linux/OpenSSL compatibility edits to the build copy. See [LICENSE.tgnet](LICENSE.tgnet).
+- [Telegram Desktop](https://github.com/telegramdesktop/tdesktop) supplies the bundled TL schemas. See [LICENSE.tdesktop](LICENSE.tdesktop).
+- The two-step password proof follows the SRP implementation in [Telegram Web K](https://github.com/morethanwords/tweb).
+
+This is an independent research and development project and is unaffiliated with Telegram.
