@@ -136,6 +136,17 @@ export function EventConsole({ events, activeSession, onClear, onVisibleCount })
   </>;
 }
 
+function downloadResponse(filename, content, type) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export function RequestConsole({ connected, connectedCount, session, busy, onExecute }) {
   const [code, setCode] = useState(TL_SNIPPETS[0].code);
   const [snippetOpen, setSnippetOpen] = useState(false);
@@ -146,6 +157,7 @@ export function RequestConsole({ connected, connectedCount, session, busy, onExe
   useEffect(() => { setLoopActive(false); }, [connected, session, target]);
   const [intervalSeconds, setIntervalSeconds] = useState(5);
   const [result, setResult] = useState({ state: 'idle', text: 'ready' });
+  const [viewResponse, setViewResponse] = useState(null);
   const executing = useRef(false);
 
   const execute = useCallback(async () => {
@@ -158,7 +170,15 @@ export function RequestConsole({ connected, connectedCount, session, busy, onExe
         setResult({ state: failures ? 'error' : 'success', text: `${response.results.length - failures} succeeded · ${failures} failed`, clients: response.results });
         if (!loopActive) setResultsOpen(true);
       } else {
-        setResult({ state: 'success', text: `${response.response_class?.split('\\').pop() || 'OK'} · ${response.latency_ms} ms`, base64: response.response_base64, bytes: response.response_bytes });
+        const { response_base64, latency_ms, ...decoded } = response;
+        const filename = `${decoded.request_class}-${Date.now()}`;
+        setResult({
+          state: 'success',
+          text: `${decoded.response_class?.split('\\').pop() || 'OK'} · ${latency_ms} ms`,
+          base64: response_base64,
+          bytes: decoded.response_bytes,
+          export: { decoded, base64: response_base64, filename },
+        });
       }
     } catch (error) { setResult({ state: 'error', text: error.message, base64: error.responseBase64, bytes: error.responseBytes }); }
     finally { executing.current = false; }
@@ -181,10 +201,20 @@ export function RequestConsole({ connected, connectedCount, session, busy, onExe
     <section className="request-console">
       <header className="request-toolbar"><span>Send to:</span><select aria-label="Send to" value={target} disabled={loopActive} onChange={(event) => setTarget(event.target.value)}><option value="selected">{session ? `Selected #${shortId(session, 5, 3)}` : 'Selected client'}</option><option value="all">All connected clients ({connectedCount})</option></select><span>every</span><input aria-label="Loop interval in seconds" type="number" min="0.1" step="0.1" max="3600" value={intervalSeconds} onChange={(e) => setIntervalSeconds(e.target.value)}/><span>s</span><Button tone={loopActive ? 'danger' : 'success'} onClick={() => setLoopActive((value) => !value)} disabled={!canExecute && !loopActive}>{loopActive ? '■ Stop loop' : '▶ Loop'}</Button>{loopActive && <span className="loop-indicator">running</span>}<div/><Button onClick={() => setSnippetOpen(true)}>▣ Snippets</Button><Button tone="primary" onClick={execute} disabled={!canExecute || busy}>Exec (Ctrl+Enter)</Button></header>
       <textarea value={code} onChange={(e) => setCode(e.target.value)} onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); if (!busy) execute(); } }} spellCheck="false" aria-label="TL request code"/>
-      <footer><span className={`request-state request-state--${result.state}`}>{result.state}</span><code>{result.text}</code>{result.bytes ? <Button icon="copy" onClick={() => navigator.clipboard.writeText(result.base64 || '')} disabled={!result.base64} title={result.base64 ? 'Raw server response (TL bytes, base64)' : 'Response too large to include'}>Copy raw base64 ({result.bytes.toLocaleString()} B)</Button> : null}{result.clients && <Button onClick={() => setResultsOpen(true)}>Client results</Button>}</footer>
+      <footer><span className={`request-state request-state--${result.state}`}>{result.state}</span><code>{result.text}</code>{result.bytes ? <Button icon="copy" onClick={() => navigator.clipboard.writeText(result.base64 || '')} disabled={!result.base64} title={result.base64 ? 'Raw server response (TL bytes, base64)' : 'Response too large to include'}>Copy raw base64 ({result.bytes.toLocaleString()} B)</Button> : null}{result.clients && <Button onClick={() => setResultsOpen(true)}>Client results</Button>}{result.export && <Button onClick={() => setViewResponse(result.export)}>View response</Button>}</footer>
     </section>
     <SnippetPicker open={snippetOpen} onClose={() => setSnippetOpen(false)} onUse={(snippet) => { setCode(snippet.code); setSnippetOpen(false); }}/>
     <ClientResults open={resultsOpen && Boolean(result.clients)} rows={result.clients || []} onClose={() => setResultsOpen(false)}/>
+    <Modal open={viewResponse !== null} wide title="RPC response" onClose={() => setViewResponse(null)} actions={viewResponse && <>
+      <Button onClick={() => downloadResponse(`${viewResponse.filename}.json`, JSON.stringify(viewResponse.decoded, null, 2), 'application/json')}>Download JSON</Button>
+      <Button disabled={!viewResponse.base64} title={!viewResponse.base64 ? 'Raw TL export is limited to 8 MiB' : undefined} onClick={() => {
+        const bytes = Uint8Array.from(atob(viewResponse.base64), (byte) => byte.charCodeAt(0));
+        downloadResponse(`${viewResponse.filename}.bin`, bytes, 'application/octet-stream');
+      }}>Download TL (.bin)</Button>
+      <Button onClick={() => setViewResponse(null)}>Close</Button>
+    </>}>
+      {viewResponse && <JsonViewer response={viewResponse.decoded.response}/>}
+    </Modal>
   </>;
 }
 

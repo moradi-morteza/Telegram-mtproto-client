@@ -357,8 +357,14 @@ class Runtime:
                   "response_class": name, "response": response,
                   "latency_ms": round((time.monotonic() - started) * 1000, 3), "response_bytes": len(raw),
                   "response_base64": base64.b64encode(raw).decode() if len(raw) <= 8 * 1024 * 1024 else None}
-        safe_data = response if not method.startswith(("auth.", "upload.")) and method != "account.getPassword" and len(raw) <= 64 * 1024 else None
-        self.record(session, "received", name, bytes=len(raw), data=safe_data)
+        loggable = not method.startswith(("auth.", "upload.")) and method != "account.getPassword"
+        details = {"bytes": len(raw), "data": None}
+        if loggable:
+            if len(raw) <= 64 * 1024:
+                details["data"] = response
+            else:
+                details["data_note"] = "Response too large for the event log. Use View response after executing on the selected session."
+        self.record(session, "received", name, **details)
         return result
 
     def send_code(self, data):
