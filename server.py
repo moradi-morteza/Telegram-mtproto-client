@@ -245,7 +245,7 @@ class Handler(BaseHTTPRequestHandler):
         raise ValueError("Unknown route")
 
 if __name__ == "__main__":
-    with ThreadingHTTPServer(("127.0.0.1", PORT), Handler) as server:
+    with ThreadingHTTPServer((os.getenv("TELEGRAM_UI_BIND", "127.0.0.1"), PORT), Handler) as server:
         print(f"Telegram MTProto panel at http://127.0.0.1:{PORT}", flush=True)
         try:
             server.serve_forever()

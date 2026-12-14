@@ -65,7 +65,13 @@ mkdir -p .state
 TELEGRAM_UID="$(id -u)" TELEGRAM_GID="$(id -g)" docker compose up --build -d
 ```
 
-The service uses host networking for the loopback panel and optional local proxy. The state and server profile directories are mounted from the checkout. After changing environment values, run `docker compose up -d` again.
+Open `http://127.0.0.1:8089`. If another local process is on that port, set
+`TELEGRAM_UI_PORT` when you run Compose. Compose publishes the panel on the host loopback address.
+On Docker Desktop, use `host.docker.internal` in the proxy URL to reach a
+proxy on the host that accepts connections from Docker.
+The state and server profile directories are mounted from the checkout.
+After editing the environment files, use `docker compose up -d` to apply
+the updated values.
 
 </details>
 
